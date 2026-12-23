@@ -82,3 +82,27 @@
 - M1：三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出（桌面/手机双端无溢出）。
 - M2：L1 通用解析（拖拽 CSV/XLSX + `Ctrl+V` 剪贴板 + GB18030 + 脏表头清洗留痕）+ L2 确定性统计与 2 列兜底降级 + Web Worker 联调 + Vitest 核心单测。
 - M3：炫技/极速双模式 + 维度/指标手动微调抽屉 + 可选脱敏 AI 摘要 + 三页式带公式 `.xlsx` 成品导出 + 单文件离线 HTML 构建。
+
+---
+
+## 7. M1 增量细化契约（v1.1 追加）
+
+### 7.1 架构边界自动化守卫
+- 通过 `tests/core-boundary.test.ts` 在 Vitest Node 环境中静态扫描：
+  - `src/core/**/*.ts` 严禁引用 `window.`、`document.`、`HTMLElement`、`HTMLCanvasElement`、`CanvasRenderingContext2D`、`localStorage`、`sessionStorage`、`ResizeObserver`、`requestAnimationFrame` 等浏览器全局符号；
+  - `src/core/**/*.ts` 严禁静态顶层 `import ... from 'exceljs'`（仅允许 M2/M3 动态 `import('exceljs')`）；
+  - `src/**/*.ts` 严禁使用 `import * as echarts from 'echarts'` 或从裸入口 `'echarts'` 导入，强制按需从 `'echarts/core'` 引入。
+
+### 7.2 核心契约与确定性预设包（`src/core/types.ts` & `src/core/presets.ts`）
+- 新增 `DashboardAct = 1 | 2 | 3`、`ChartDataset` 强类型联合体（覆盖 `bar` / `line` / `scatter` / `pie` / `heatmap` / `treemap` / `sankey`）、`PresetId = 'ecommerce' | 'personal-ledger'` 与 `PresetBundle`。
+- `BaseSwarmEvent` 增量补充可选演出调度字段：`act`、`label`、`cursorCount`、`durationMs`；`ChartSpec` 增量补充可选 `act`、`subtitle`、`dataset`，保持 M0 契约 100% 向后兼容。
+- 内置 2 套脱敏确定性预设：
+  - `ecommerce`（默认，18 行 × 9 列，全渠道电商经营明细）；
+  - `personal-ledger`（18 行 × 6 列，个人月度收支账单）。
+- 所有汇总 KPI、Act 2（KPI 趋势折线、效率气泡散点、大区/账户堆叠趋势、2 层嵌套树状图）与 Act 3（热力矩阵、中心指数环形图、3 层边权守恒桑基图、Top 6 渐变条形图）均由纯函数直接从 `table.rows` 聚合生成，并由 `tests/presets.test.ts` 锁定算术精度与桑基守恒。
+
+### 7.3 引擎与三层叠放工作台协议
+- **`ChartManager`（`src/engines/charts.ts`）**：仅在目标容器可见且宽高 > 0 时渲染 ECharts 实例，未显示容器自动进入待渲染队列并在可见或 `ResizeObserver`（rAF 节流）触发时无塌陷补绘；预留 `exportChartDataUrl(chartId, pixelRatio = 2)` 供 M3 导出。
+- **`SwarmCanvasEngine`（`src/engines/swarm-canvas.ts`）**：DPR 钳制 `<= 2`，单帧 `dt <= 50ms`，切后台自动暂停，遵守 `prefers-reduced-motion`；通过 `resolveTargetRect(event)` 动态测量 `[data-cell]`、`[data-fx-bar]`、`[data-chart-id]` 实时坐标驱动 30 光标三次贝塞尔飞行与虚线选区脉冲，零写死像素坐标。
+- **三层叠放工作台（`src/ui/`）**：顶部紧凑 Ribbon 工具栏 + 中部 `workspace-body`（含 `fx` 公式栏、三幕内容面板及顶层 `pointer-events: none` 光标画布）+ 底部三页签栏（`① 经营明细表` / `② 区域洞察` / `③ 综合大屏`），支持桌面 2×2 BI 网格与手机竖横屏无溢出自适应。
+

@@ -19,6 +19,9 @@ coverage/
 *credentials*.json
 *secret*.json
 .secrets/
+tests/fixtures/private/
+*.local.csv
+*.local.xlsx
 
 # Logs
 *.log

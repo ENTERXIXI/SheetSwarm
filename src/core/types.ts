@@ -62,6 +62,8 @@ export interface ColumnProfile {
   isMetric: boolean;
 }
 
+export type DashboardAct = 1 | 2 | 3;
+
 export type ChartKind =
   | 'bar'
   | 'line'
@@ -70,6 +72,124 @@ export type ChartKind =
   | 'heatmap'
   | 'treemap'
   | 'sankey';
+
+export interface LineSeriesData {
+  name: string;
+  values: number[];
+  color?: string;
+  area?: boolean;
+  stack?: string;
+  yAxisIndex?: 0 | 1;
+  smooth?: boolean;
+}
+
+export interface LineChartDataset {
+  kind: 'line';
+  categories: string[];
+  series: LineSeriesData[];
+  unit?: string;
+  secondaryUnit?: string;
+  stacked?: boolean;
+}
+
+export interface BarSeriesData {
+  name: string;
+  values: number[];
+  color?: string;
+  stack?: string;
+}
+
+export interface BarChartDataset {
+  kind: 'bar';
+  categories: string[];
+  series: BarSeriesData[];
+  unit?: string;
+  horizontal?: boolean;
+  stacked?: boolean;
+}
+
+export interface ScatterPoint {
+  name: string;
+  group: string;
+  x: number;
+  y: number;
+  size: number;
+}
+
+export interface ScatterChartDataset {
+  kind: 'scatter';
+  xLabel: string;
+  yLabel: string;
+  sizeLabel: string;
+  xUnit?: string;
+  yUnit?: string;
+  points: ScatterPoint[];
+}
+
+export interface PieSlice {
+  name: string;
+  value: number;
+  color?: string;
+}
+
+export interface PieChartDataset {
+  kind: 'pie';
+  slices: PieSlice[];
+  unit?: string;
+  centerLabel?: string;
+  centerValue?: string;
+  donut?: boolean;
+}
+
+export interface HeatmapChartDataset {
+  kind: 'heatmap';
+  xLabels: string[];
+  yLabels: string[];
+  cells: Array<[number, number, number]>;
+  min: number;
+  max: number;
+  unit?: string;
+}
+
+export interface TreemapNode {
+  name: string;
+  value: number;
+  children?: TreemapNode[];
+}
+
+export interface TreemapChartDataset {
+  kind: 'treemap';
+  nodes: TreemapNode[];
+  unit?: string;
+}
+
+export interface SankeyNode {
+  name: string;
+  depth?: number;
+  color?: string;
+}
+
+export interface SankeyLink {
+  source: string;
+  target: string;
+  value: number;
+}
+
+export interface SankeyChartDataset {
+  kind: 'sankey';
+  nodes: SankeyNode[];
+  links: SankeyLink[];
+  unit?: string;
+}
+
+export type ChartDataset =
+  | BarChartDataset
+  | LineChartDataset
+  | ScatterChartDataset
+  | PieChartDataset
+  | HeatmapChartDataset
+  | TreemapChartDataset
+  | SankeyChartDataset;
 
 export type SwarmEventType =
   | 'CLEAN_CELL'
@@ -82,6 +202,10 @@ interface BaseSwarmEvent {
   type: SwarmEventType;
   timestamp?: number;
   cursorColor?: string;
+  act?: DashboardAct;
+  label?: string;
+  cursorCount?: number;
+  durationMs?: number;
 }
 
 export interface CleanCellEvent extends BaseSwarmEvent {
@@ -135,9 +259,12 @@ export interface ChartSpec {
   id: string;
   kind: ChartKind;
   title: string;
+  subtitle?: string;
   dimensionKey: string;
   metricKeys: string[];
   secondaryDimensionKey?: string;
+  act?: DashboardAct;
+  dataset?: ChartDataset;
 }
 
 export interface DashboardSpec {
@@ -150,4 +277,14 @@ export interface DashboardSpec {
   charts: ChartSpec[];
   events: SwarmEvent[];
   degradedTwoColumnMode?: boolean;
+}
+
+export type PresetId = 'ecommerce' | 'personal-ledger';
+
+export interface PresetBundle {
+  id: PresetId;
+  name: string;
+  description: string;
+  table: DataTable;
+  dashboard: DashboardSpec;
 }
