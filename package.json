@@ -1,0 +1,25 @@
+{
+  "name": "sheetswarm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SheetSwarm · AI 多光标智能表格看板（Web-First + 单文件离线版，100% 本地确定性计算）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build",
+    "build:singlefile": "vite build --mode singlefile",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "dependencies": {
+    "echarts": "^5.6.0",
+    "exceljs": "^4.4.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vite-plugin-singlefile": "^2.2.0",
+    "vitest": "^3.0.9"
+  }
+}
