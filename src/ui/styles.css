@@ -2176,6 +2176,20 @@ body {
   color: var(--text-secondary);
 }
 
+.fusion-automerge-bar {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+}
+
+.fusion-automerge-label {
+  color: #0369a1;
+  font-weight: 600;
+}
+
 @media (max-width: 767px) {
   .ingest-banner {
     flex-wrap: wrap;

@@ -9,12 +9,14 @@ import {
   appendTables,
   computeSchemaOverlap,
   joinTables,
+  planAutoFusion,
   suggestJoinCandidates,
 } from '../core/multi-table';
 import { getPresetBundle, listPresetBundles } from '../core/presets';
 import { buildDashboardFromTable } from '../core/profiler';
 import type {
   AiEndpointConfig,
+  AutoFusionPlan,
   BatchFileInput,
   ChartSpec,
   CleanAuditEntry,
@@ -30,6 +32,8 @@ import type {
   PresetId,
   ProfileOverrides,
   SwarmEvent,
+  TableAppendResult,
+  TableJoinResult,
   WorkbookExportPayload,
   WorkspaceTableItem,
 } from '../core/types';
@@ -40,7 +44,7 @@ import {
   type SwarmSpeed,
   type SwarmStatus,
 } from '../engines/swarm-canvas';
-import { ComputeClient } from '../worker/client';
+import { ComputeClient, isModuleLoadError } from '../worker/client';
 import {
   columnLetter,
   createWorkspaceDom,
@@ -193,6 +197,8 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   // M5 Multi-Table Workspace State
   const workspaceTables: WorkspaceTableItem[] = [];
   let activeWorkspaceTableId: string | null = null;
+  let autoMergeOnImport = true;
+  let autoMergedWorkspaceId: string | null = null;
   let workspaceSeq = 0;
   let fusionAppendSelection = new Set<string>();
   let fusionJoinLeftId = '';
@@ -808,14 +814,29 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     dom.aiAbortBtn.disabled = true;
   }
 
+  function showStaleVersionBanner(): void {
+    showIngestBanner(
+      dom,
+      'error',
+      '版本缓存已过期',
+      '检测到应用已发布新版本，当前页面缓存已过期，请刷新页面后重新导入 .xlsx 文件',
+      {
+        label: '立即刷新页面',
+        onClick: () => window.location.reload(),
+      },
+    );
+  }
+
   function nextWorkspaceId(): string {
     workspaceSeq += 1;
     return `ws_${workspaceSeq}`;
   }
 
-  function uniqueWorkspaceName(baseName: string): string {
+  function uniqueWorkspaceName(baseName: string, excludeId?: string): string {
     const cleanBase = baseName.trim() || '数据表';
-    const existing = new Set(workspaceTables.map((t) => t.name));
+    const existing = new Set(
+      workspaceTables.filter((t) => t.id !== excludeId).map((t) => t.name),
+    );
     if (!existing.has(cleanBase)) {
       return cleanBase;
     }
@@ -834,7 +855,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       if (!evictOldestIfFull) {
         return null;
       }
-      workspaceTables.shift();
+      const evicted = workspaceTables.shift();
+      if (evicted && evicted.id === autoMergedWorkspaceId) {
+        autoMergedWorkspaceId = null;
+      }
     }
     const created: WorkspaceTableItem = {
       ...item,
@@ -843,6 +867,111 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     };
     workspaceTables.push(created);
     return created;
+  }
+
+  function upsertAutoMergedWorkspaceItem(
+    item: Omit<WorkspaceTableItem, 'id' | 'name'> & { name: string },
+  ): WorkspaceTableItem | null {
+    const existing = autoMergedWorkspaceId
+      ? workspaceTables.find((t) => t.id === autoMergedWorkspaceId)
+      : undefined;
+    if (existing) {
+      const resolvedName = uniqueWorkspaceName(item.name, existing.id);
+      existing.name = resolvedName;
+      existing.sourceFile = resolvedName;
+      existing.sheetName = undefined;
+      existing.table = { ...item.table, sourceName: resolvedName };
+      existing.warnings = item.warnings;
+      existing.detectedEncoding = item.detectedEncoding;
+      existing.skippedHeaderRows = item.skippedHeaderRows;
+      existing.kind = item.kind;
+      return existing;
+    }
+
+    const created = addWorkspaceItem(item, true);
+    if (!created) {
+      return null;
+    }
+    created.table = { ...created.table, sourceName: created.name };
+    autoMergedWorkspaceId = created.id;
+    return created;
+  }
+
+  type ExecutedAutoFusion =
+    | {
+        strategy: 'append';
+        item: WorkspaceTableItem;
+        dashboard: DashboardSpec;
+        appendRes: TableAppendResult;
+      }
+    | {
+        strategy: 'join';
+        item: WorkspaceTableItem;
+        dashboard: DashboardSpec;
+        joinRes: TableJoinResult;
+        candidate: JoinCandidate;
+      };
+
+  function executeAutoFusionPlan(
+    importedItems: WorkspaceTableItem[],
+    plan: AutoFusionPlan,
+  ): ExecutedAutoFusion | null {
+    if (plan.strategy === 'append') {
+      const appendRes = appendTables(importedItems, {
+        addSourceColumn: true,
+        mergedName: `多表联合分析_${importedItems.length}表`,
+      });
+      const item = upsertAutoMergedWorkspaceItem({
+        name: appendRes.table.sourceName,
+        sourceFile: appendRes.table.sourceName,
+        table: appendRes.table,
+        warnings: appendRes.warnings,
+        skippedHeaderRows: 0,
+        kind: 'appended',
+      });
+      if (!item) {
+        return null;
+      }
+      const dashboard = buildDashboardFromTable(item.table);
+      return { strategy: 'append', item, dashboard, appendRes };
+    }
+
+    if (plan.strategy === 'join') {
+      const leftItem = importedItems.find((t) => t.id === plan.leftId);
+      const rightItem = importedItems.find((t) => t.id === plan.rightId);
+      if (!leftItem || !rightItem || leftItem.id === rightItem.id) {
+        return null;
+      }
+      const joinRes = joinTables(leftItem.table, rightItem.table, {
+        leftKey: plan.candidate.leftKey,
+        rightKey: plan.candidate.rightKey,
+      });
+      const item = upsertAutoMergedWorkspaceItem({
+        name: joinRes.table.sourceName,
+        sourceFile: joinRes.table.sourceName,
+        table: joinRes.table,
+        warnings: joinRes.warnings,
+        skippedHeaderRows: 0,
+        kind: 'joined',
+      });
+      if (!item) {
+        return null;
+      }
+      fusionJoinLeftId = leftItem.id;
+      fusionJoinRightId = rightItem.id;
+      fusionJoinLeftKey = plan.candidate.leftKey;
+      fusionJoinRightKey = plan.candidate.rightKey;
+      const dashboard = buildDashboardFromTable(item.table);
+      return {
+        strategy: 'join',
+        item,
+        dashboard,
+        joinRes,
+        candidate: plan.candidate,
+      };
+    }
+
+    return null;
   }
 
   function getWorkspaceMetaLabel(item: WorkspaceTableItem, dashboard: DashboardSpec): string {
@@ -974,6 +1103,13 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   }
 
   function syncFusionUi(refreshDefaults = false): void {
+    if (
+      autoMergedWorkspaceId !== null &&
+      !workspaceTables.some((t) => t.id === autoMergedWorkspaceId)
+    ) {
+      autoMergedWorkspaceId = null;
+    }
+
     updateFusionRibbonBadge(dom, workspaceTables.length, MAX_WORKSPACE_TABLES);
 
     renderFusionWorkspaceList(
@@ -993,9 +1129,59 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         if (idx === -1) {
           return;
         }
+        const removed = workspaceTables[idx];
         workspaceTables.splice(idx, 1);
         fusionAppendSelection.delete(id);
-        if (activeWorkspaceTableId === id) {
+
+        if (autoMergedWorkspaceId === id) {
+          autoMergedWorkspaceId = null;
+        } else if (
+          removed.kind === 'imported' &&
+          autoMergedWorkspaceId !== null
+        ) {
+          const removeStaleAutoMerged = () => {
+            const mergedIdx = workspaceTables.findIndex(
+              (t) => t.id === autoMergedWorkspaceId,
+            );
+            if (mergedIdx !== -1) {
+              const removedMergedId = workspaceTables[mergedIdx].id;
+              workspaceTables.splice(mergedIdx, 1);
+              fusionAppendSelection.delete(removedMergedId);
+              if (activeWorkspaceTableId === removedMergedId) {
+                activeWorkspaceTableId = null;
+              }
+            }
+            autoMergedWorkspaceId = null;
+          };
+
+          const remainingImported = workspaceTables.filter(
+            (t) => t.kind === 'imported',
+          );
+          if (remainingImported.length < 2) {
+            removeStaleAutoMerged();
+          } else if (autoMergeOnImport) {
+            try {
+              const rePlan = planAutoFusion(remainingImported);
+              const recomputed = executeAutoFusionPlan(remainingImported, rePlan);
+              if (!recomputed) {
+                removeStaleAutoMerged();
+              } else if (activeWorkspaceTableId === recomputed.item.id) {
+                activateWorkspaceItem(recomputed.item, recomputed.dashboard, {
+                  showDefault: false,
+                });
+              }
+            } catch {
+              removeStaleAutoMerged();
+            }
+          } else {
+            autoMergedWorkspaceId = null;
+          }
+        }
+
+        const activeStillExists =
+          activeWorkspaceTableId !== null &&
+          workspaceTables.some((t) => t.id === activeWorkspaceTableId);
+        if (activeWorkspaceTableId === id || !activeStillExists) {
           if (workspaceTables.length > 0) {
             activateWorkspaceItem(workspaceTables[0], undefined, {
               showDefault: true,
@@ -1288,19 +1474,27 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         return; // Discarded stale concurrent batch request
       }
 
+      const hasModuleLoadFailure = batchResult.failedFiles.some((f) =>
+        isModuleLoadError(f.error),
+      );
       const failNotes = [
         ...preErrors,
         ...batchResult.failedFiles.map((f) => `「${f.sourceName}」：${f.error}`),
       ];
 
       if (batchResult.sheets.length === 0) {
-        showIngestBanner(
-          dom,
-          'error',
-          '批量解析失败',
-          failNotes.join('；') || '所有文件均未解析出有效数据行，请检查格式。',
-        );
-        dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+        if (hasModuleLoadFailure) {
+          showStaleVersionBanner();
+          dom.statusText.textContent = '页面缓存已过期 · 请刷新页面后重试';
+        } else {
+          showIngestBanner(
+            dom,
+            'error',
+            '批量解析失败',
+            failNotes.join('；') || '所有文件均未解析出有效数据行，请检查格式。',
+          );
+          dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+        }
         setInstantReadyFormula();
         return;
       }
@@ -1363,7 +1557,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
             ? `已追加 ${newlyAdded.length} 张表至工作区（共 ${workspaceTables.length} 张），部分跳过`
             : `已追加 ${newlyAdded.length} 张表至工作区（+${totalRows.toLocaleString('en-US')} 行 · 共 ${workspaceTables.length} 张）`;
         setInstantReadyFormula();
-        if (failNotes.length > 0) {
+        if (hasModuleLoadFailure) {
+          showStaleVersionBanner();
+        } else if (failNotes.length > 0) {
           showIngestBanner(
             dom,
             'warn',
@@ -1376,8 +1572,98 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
       const primaryItem = newlyAdded[0];
       const primarySheet = batchResult.sheets[0];
+      const primaryDashboard =
+        primaryItem.name === primarySheet.table.sourceName
+          ? primarySheet.dashboard
+          : buildDashboardFromTable(primaryItem.table);
 
-      // Determine smart banner action
+      const importedItems = workspaceTables.filter((t) => t.kind === 'imported');
+      if (autoMergeOnImport && importedItems.length >= 2) {
+        const plan = planAutoFusion(importedItems);
+        let autoExecuted: ExecutedAutoFusion | null = null;
+        if (plan.strategy === 'append' || plan.strategy === 'join') {
+          try {
+            autoExecuted = executeAutoFusionPlan(importedItems, plan);
+          } catch {
+            autoExecuted = null;
+          }
+        }
+
+        if (autoExecuted) {
+          activateWorkspaceItem(autoExecuted.item, autoExecuted.dashboard, {
+            showDefault: false,
+          });
+          if (hasModuleLoadFailure) {
+            showStaleVersionBanner();
+          } else if (autoExecuted.strategy === 'append') {
+            const extraNotes = [
+              ...autoExecuted.appendRes.warnings.map((w) => w.message),
+              ...failNotes,
+            ];
+            const msg = `已自动合并 ${autoExecuted.appendRes.sourceCount} 张表共 ${autoExecuted.appendRes.totalRows.toLocaleString('en-US')} 行联合分析（已保留全部原表）${extraNotes.length > 0 ? ` · ${extraNotes.join('；')}` : ''}`;
+            showIngestBanner(
+              dom,
+              extraNotes.length > 0 ? 'warn' : 'info',
+              '自动联合分析',
+              msg,
+              {
+                label: '切换单表 / 调整融合',
+                onClick: () => openFusionModal('append'),
+              },
+            );
+          } else {
+            const matchPct = (autoExecuted.joinRes.stats.matchRate * 100).toFixed(1);
+            const extraNotes = [
+              ...autoExecuted.joinRes.warnings.map((w) => w.message),
+              ...failNotes,
+            ];
+            const msg = `已自动按「${autoExecuted.candidate.leftLabel} ↔ ${autoExecuted.candidate.rightLabel}」关联分析（左表 ${autoExecuted.joinRes.stats.leftRows.toLocaleString('en-US')} 行，关联命中率 ${matchPct}%，已保留全部原表）${extraNotes.length > 0 ? ` · ${extraNotes.join('；')}` : ''}`;
+            showIngestBanner(
+              dom,
+              extraNotes.length > 0 ? 'warn' : 'info',
+              '自动跨表关联',
+              msg,
+              {
+                label: '调整关联键 / 切换单表',
+                onClick: () => openFusionModal('join'),
+              },
+            );
+          }
+          return;
+        }
+
+        activateWorkspaceItem(primaryItem, primaryDashboard, {
+          showDefault: false,
+        });
+        if (hasModuleLoadFailure) {
+          showStaleVersionBanner();
+        } else {
+          const reason =
+            plan.strategy === 'none'
+              ? plan.reason
+              : '自动融合未就绪，请在融合中心手动调整';
+          const msgParts = [
+            `已载入「${primaryItem.name}」（工作区共 ${importedItems.length} 张原表）`,
+            reason,
+          ];
+          if (failNotes.length > 0) {
+            msgParts.push(`部分跳过：${failNotes.join('；')}`);
+          }
+          showIngestBanner(
+            dom,
+            failNotes.length > 0 ? 'warn' : 'info',
+            newlyAdded.length > 1 ? `已载入 ${newlyAdded.length} 张表` : '导入完成',
+            msgParts.join(' · '),
+            {
+              label: '各表结构不同，点此手动关联',
+              onClick: () => openFusionModal('join'),
+            },
+          );
+        }
+        return;
+      }
+
+      // Determine smart banner action (single table or auto-merge disabled)
       let bannerAction: BannerAction | undefined;
       let isHighOverlapAppend = false;
       if (newlyAdded.length >= 2) {
@@ -1402,17 +1688,15 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         };
       }
 
-      const primaryDashboard =
-        primaryItem.name === primarySheet.table.sourceName
-          ? primarySheet.dashboard
-          : buildDashboardFromTable(primaryItem.table);
-
       activateWorkspaceItem(primaryItem, primaryDashboard, {
-        showDefault: newlyAdded.length === 1 && failNotes.length === 0,
+        showDefault:
+          newlyAdded.length === 1 && failNotes.length === 0 && !hasModuleLoadFailure,
         action: bannerAction,
       });
 
-      if (newlyAdded.length > 1 || failNotes.length > 0) {
+      if (hasModuleLoadFailure) {
+        showStaleVersionBanner();
+      } else if (newlyAdded.length > 1 || failNotes.length > 0) {
         const totalRows = newlyAdded.reduce(
           (acc, it) => acc + it.table.rows.length,
           0,
@@ -1437,8 +1721,13 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : '文件解析失败，请检查表格格式后重试。';
-      showIngestBanner(dom, 'error', '解析失败', msg);
-      dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+      if (isModuleLoadError(msg)) {
+        showStaleVersionBanner();
+        dom.statusText.textContent = '页面缓存已过期 · 请刷新页面后重试';
+      } else {
+        showIngestBanner(dom, 'error', '解析失败', msg);
+        dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+      }
       setInstantReadyFormula();
     }
   }
@@ -1619,8 +1908,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (initialTab) {
       setFusionTab(initialTab);
     } else if (workspaceTables.length >= 2) {
-      const overlap = computeSchemaOverlap(workspaceTables.map((t) => t.table));
-      setFusionTab(overlap >= 0.6 ? 'append' : 'join');
+      const importedItems = workspaceTables.filter((t) => t.kind === 'imported');
+      const pool = importedItems.length >= 2 ? importedItems : workspaceTables;
+      const plan = planAutoFusion(pool);
+      setFusionTab(plan.strategy === 'join' ? 'join' : 'append');
     } else {
       setFusionTab('append');
     }
@@ -1672,9 +1963,15 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     dom.fileInput.click();
   });
 
+  dom.fusionAutoMergeCheckbox.checked = autoMergeOnImport;
+  dom.fusionAutoMergeCheckbox.addEventListener('change', () => {
+    autoMergeOnImport = dom.fusionAutoMergeCheckbox.checked;
+  });
+
   dom.fusionClearBtn.addEventListener('click', () => {
     workspaceTables.length = 0;
     activeWorkspaceTableId = null;
+    autoMergedWorkspaceId = null;
     fusionAppendSelection.clear();
     fusionJoinLeftId = '';
     fusionJoinRightId = '';
@@ -1985,8 +2282,13 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '导出失败，请稍后重试。';
-      dom.statusText.textContent = prevStatus || '导出失败';
-      showIngestBanner(dom, 'error', '导出失败', msg);
+      if (isModuleLoadError(msg)) {
+        dom.statusText.textContent = '页面缓存已过期 · 请刷新页面后重试';
+        showStaleVersionBanner();
+      } else {
+        dom.statusText.textContent = prevStatus || '导出失败';
+        showIngestBanner(dom, 'error', '导出失败', msg);
+      }
     } finally {
       isExporting = false;
       setExportButtonsDisabled(false);

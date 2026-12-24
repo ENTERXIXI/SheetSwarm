@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { ComputeClient } from '../src/worker/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ComputeClient, isModuleLoadError } from '../src/worker/client';
+import type { ComputeWorkerRequest, ComputeWorkerResponse } from '../src/core/types';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('ComputeClient fallback & stale-request guard', () => {
   it('falls back seamlessly on main thread when Worker is unavailable and discards superseded requests', async () => {
@@ -45,5 +50,103 @@ describe('ComputeClient fallback & stale-request guard', () => {
 
     client.destroy();
   });
+
+  it('accurately detects Safari, Chrome, and Firefox dynamic module import error messages', () => {
+    expect(isModuleLoadError('TypeError: Importing a module script failed.')).toBe(
+      true,
+    );
+    expect(
+      isModuleLoadError(
+        'TypeError: Failed to fetch dynamically imported module: https://example.com/assets/exceljs-abc.js',
+      ),
+    ).toBe(true);
+    expect(
+      isModuleLoadError(
+        'TypeError: error loading dynamically imported module: https://example.com/assets/exceljs-abc.js',
+      ),
+    ).toBe(true);
+    expect(isModuleLoadError('未解析出有效表头或数据行')).toBe(false);
+    expect(isModuleLoadError('')).toBe(false);
+  });
+
+  it('automatically disables Worker and retries on main thread when Worker fails with Safari module script import error', async () => {
+    let terminatedCount = 0;
+
+    class MockFailingModuleWorker {
+      public onmessage: ((event: MessageEvent<ComputeWorkerResponse>) => void) | null =
+        null;
+      public onerror: ((event: Event) => void) | null = null;
+
+      public postMessage(request: ComputeWorkerRequest): void {
+        queueMicrotask(() => {
+          if (!this.onmessage) {
+            return;
+          }
+          if (request.type === 'batch-inputs') {
+            this.onmessage({
+              data: {
+                requestId: request.requestId,
+                ok: true,
+                type: 'batch-inputs',
+                batchResult: {
+                  sheets: [],
+                  failedFiles: [
+                    {
+                      sourceName: request.items[0]?.sourceName ?? 'test.xlsx',
+                      error: 'Importing a module script failed.',
+                    },
+                  ],
+                },
+              },
+            } as unknown as MessageEvent<ComputeWorkerResponse>);
+          } else {
+            this.onmessage({
+              data: {
+                requestId: request.requestId,
+                ok: false,
+                error: 'Importing a module script failed.',
+              },
+            } as unknown as MessageEvent<ComputeWorkerResponse>);
+          }
+        });
+      }
+
+      public terminate(): void {
+        terminatedCount += 1;
+      }
+    }
+
+    vi.stubGlobal('Worker', MockFailingModuleWorker);
+
+    // 1. Batch request returning Safari module import error inside failedFiles
+    const batchClient = new ComputeClient();
+    const enc = new TextEncoder();
+    const csvBuf = enc.encode('日期,渠道,金额\n2026-01-01,抖音,1500\n2026-01-02,天猫,2500').buffer;
+
+    const batchRes = await batchClient.parseBatchInputs([
+      { sourceName: 'sales.csv', kind: 'csv-bytes', buffer: csvBuf },
+    ]);
+
+    expect(batchRes).not.toBeNull();
+    expect(batchRes!.failedFiles).toHaveLength(0);
+    expect(batchRes!.sheets).toHaveLength(1);
+    expect(batchRes!.sheets[0].dashboard.metrics[0].value).toBe(4000);
+    expect(batchClient.isUsingWorker()).toBe(false);
+    expect(terminatedCount).toBe(1);
+    batchClient.destroy();
+
+    // 2. Single request returning ok: false with Safari module import error
+    const singleClient = new ComputeClient();
+    const singleRes = await singleClient.parsePastedText(
+      '渠道\t金额\n抖音\t600\n天猫\t900',
+      'safari-fallback.tsv',
+    );
+    expect(singleRes).not.toBeNull();
+    expect(singleRes!.dashboard.metrics[0].value).toBe(1500);
+    expect(singleClient.isUsingWorker()).toBe(false);
+    expect(terminatedCount).toBe(2);
+    singleClient.destroy();
+  });
 });
+
 

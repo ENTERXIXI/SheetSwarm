@@ -199,3 +199,9 @@
 - 支持 `fileInput.multiple = true`、多文件全窗口拖拽与连续「+ 追加导入更多表」（工作区上限 12 张表，单文件 ≤ 20MB、单次总计 ≤ 50MB）；当单次导入产出 ≥ 2 张表且列重合度 ≥ 0.6 时在 `ingestBanner` 提供「一键纵向合并这 N 张表」快捷操作。
 - Ribbon 新增「多表融合」按钮及数量徽章，弹窗集成「已载入数据表清单」「纵向追加合并（Append）」与「跨表关联（Left Join）」三区块，合并/关联结果表无缝接入渐进演出、口径微调、脱敏 AI 洞察与三页式 `.xlsx` / PNG / HTML 导出。
 
+### 11.5 M5.1 自动联合分析与动态模块加载加固（v1.5.1 追加）
+- **纯 TS 自动融合决策（`src/core/types.ts` & `src/core/multi-table.ts`）**：新增 `AutoFusionPlan` 联合类型与 `planAutoFusion(items)` 纯函数——表数 `< 2` 返回 `'none'`；多表 `computeSchemaOverlap >= 0.45` 返回 `'append'`；否则取按行数降序前两张表调用 `suggestJoinCandidates()`，若首位候选满足 `overlapRate >= 0.5 && score >= 0.55` 返回 `'join'`（必要时支持反向校验确保事实表为左表）；其余返回 `'none'`。
+- **默认自动并入联合分析（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）**：多表融合中心清单上方新增「导入多文件 / 多 Sheet 时自动并入联合分析」勾选开关（默认开启）；常规导入流程下当已导入原表（`kind === 'imported'`）达到 ≥ 2 张（支持单次多选及分次连续导入）时自动执行 `planAutoFusion()` 并原地更新/创建 `autoMergedWorkspaceId` 对应的联合总表立即激活分析，严禁对既有派生合并表二次套娃累加；删除原表或清空工作区时同步重算或清理 `autoMergedWorkspaceId`。
+- **`.xlsx` 动态模块加载回退与版本缓存过期防卫（`src/worker/client.ts`、`src/main.ts`、`src/ui/app.ts`）**：`ComputeClient` 导出 `isModuleLoadError()` 并在 Worker 返回动态导入模块失败（含 Safari `Importing a module script failed.`、`Failed to fetch dynamically imported module`、`error loading dynamically imported module` 或 `batchResult.failedFiles` 命中）时自动禁用 Worker 并于主线程自动重试一次；入口 `src/main.ts` 监听 `vite:preloadError` 配合 `sessionStorage`（60s 内至多刷新 1 次）防御发版旧缓存；若主线程重试后仍命中模块加载错误则在提示条清晰提示缓存过期并提供「立即刷新页面」快捷按钮。
+
+

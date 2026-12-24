@@ -3,6 +3,7 @@ import {
   appendTables,
   computeSchemaOverlap,
   joinTables,
+  planAutoFusion,
   suggestJoinCandidates,
 } from '../src/core/multi-table';
 import { buildDashboardFromTable } from '../src/core/profiler';
@@ -342,4 +343,145 @@ describe('M5 multi-table fusion engine (multi-table.ts)', () => {
     expect(joined.table.auditLogs).toHaveLength(1);
     expect(joined.table.auditLogs[0].rule).toBe('currency_strip');
   });
+
+  it('plans auto-fusion as append for 2~3 homogeneous or near-homogeneous tables', () => {
+    const t1: DataTable = {
+      sourceName: '1月.csv',
+      columns: [
+        { key: 'col_1', label: '日期', type: 'date', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '销售额', type: 'currency', originalIndex: 2 },
+      ],
+      rows: [{ col_1: '2026-01-01', col_2: '抖音', col_3: 1000 }],
+      auditLogs: [],
+    };
+    const t2: DataTable = {
+      sourceName: '2月.csv',
+      columns: [
+        { key: 'col_1', label: '日期', type: 'date', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '销售额', type: 'currency', originalIndex: 2 },
+        { key: 'col_4', label: '活动', type: 'string', originalIndex: 3 },
+      ],
+      rows: [{ col_1: '2026-02-01', col_2: '天猫', col_3: 2000, col_4: '年货节' }],
+      auditLogs: [],
+    };
+    const t3: DataTable = {
+      sourceName: '3月.csv',
+      columns: [
+        { key: 'col_1', label: '日期', type: 'date', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '销售额', type: 'currency', originalIndex: 2 },
+      ],
+      rows: [{ col_1: '2026-03-01', col_2: '京东', col_3: 3000 }],
+      auditLogs: [],
+    };
+
+    const singlePlan = planAutoFusion([makeWorkspaceItem('w1', '1月', t1)]);
+    expect(singlePlan.strategy).toBe('none');
+
+    const plan2 = planAutoFusion([
+      makeWorkspaceItem('w1', '1月', t1),
+      makeWorkspaceItem('w2', '2月', t2),
+    ]);
+    expect(plan2.strategy).toBe('append');
+    if (plan2.strategy === 'append') {
+      expect(plan2.itemIds).toEqual(['w1', 'w2']);
+      expect(plan2.overlap).toBeGreaterThanOrEqual(0.45);
+    }
+
+    const plan3 = planAutoFusion([
+      makeWorkspaceItem('w1', '1月', t1),
+      makeWorkspaceItem('w2', '2月', t2),
+      makeWorkspaceItem('w3', '3月', t3),
+    ]);
+    expect(plan3.strategy).toBe('append');
+    if (plan3.strategy === 'append') {
+      expect(plan3.itemIds).toEqual(['w1', 'w2', 'w3']);
+      expect(plan3.overlap).toBeGreaterThanOrEqual(0.45);
+    }
+  });
+
+  it('plans auto-fusion as join for heterogeneous tables with a high-confidence shared key', () => {
+    const orders: DataTable = {
+      sourceName: '订单表.csv',
+      columns: [
+        { key: 'col_1', label: '订单号', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '门店编号', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '销售额', type: 'currency', originalIndex: 2 },
+      ],
+      rows: [
+        { col_1: 'O1', col_2: 'S01', col_3: 500 },
+        { col_1: 'O2', col_2: 'S02', col_3: 700 },
+        { col_1: 'O3', col_2: 'S01', col_3: 900 },
+        { col_1: 'O4', col_2: 'S03', col_3: 400 },
+      ],
+      auditLogs: [],
+    };
+    const stores: DataTable = {
+      sourceName: '门店维表.csv',
+      columns: [
+        { key: 'col_1', label: '门店编号', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '城市', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '店型', type: 'string', originalIndex: 2 },
+      ],
+      rows: [
+        { col_1: 'S01', col_2: '上海', col_3: '旗舰店' },
+        { col_1: 'S02', col_2: '北京', col_3: '标准店' },
+        { col_1: 'S03', col_2: '杭州', col_3: '标准店' },
+      ],
+      auditLogs: [],
+    };
+
+    const plan = planAutoFusion([
+      makeWorkspaceItem('ws_stores', '门店维表', stores),
+      makeWorkspaceItem('ws_orders', '订单表', orders),
+    ]);
+    expect(plan.strategy).toBe('join');
+    if (plan.strategy === 'join') {
+      expect(plan.leftId).toBe('ws_orders');
+      expect(plan.rightId).toBe('ws_stores');
+      expect(plan.candidate.overlapRate).toBeGreaterThanOrEqual(0.5);
+      expect(plan.candidate.score).toBeGreaterThanOrEqual(0.55);
+      expect(plan.candidate.leftLabel).toBe('门店编号');
+      expect(plan.candidate.rightLabel).toBe('门店编号');
+    }
+  });
+
+  it('plans auto-fusion as none for completely unrelated tables', () => {
+    const weather: DataTable = {
+      sourceName: '天气记录.csv',
+      columns: [
+        { key: 'col_1', label: '气象站', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '气温', type: 'number', originalIndex: 1 },
+      ],
+      rows: [
+        { col_1: 'ST-01', col_2: 22.5 },
+        { col_1: 'ST-02', col_2: 18.2 },
+      ],
+      auditLogs: [],
+    };
+    const hr: DataTable = {
+      sourceName: '员工排班.csv',
+      columns: [
+        { key: 'col_1', label: '工号', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '班次', type: 'string', originalIndex: 1 },
+      ],
+      rows: [
+        { col_1: 'EMP-101', col_2: '早班' },
+        { col_1: 'EMP-102', col_2: '晚班' },
+      ],
+      auditLogs: [],
+    };
+
+    const plan = planAutoFusion([
+      makeWorkspaceItem('w_weather', '天气记录', weather),
+      makeWorkspaceItem('w_hr', '员工排班', hr),
+    ]);
+    expect(plan.strategy).toBe('none');
+    if (plan.strategy === 'none') {
+      expect(plan.reason).toContain('差异较大');
+    }
+  });
 });
+

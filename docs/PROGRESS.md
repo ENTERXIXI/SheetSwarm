@@ -4,7 +4,7 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M5（M4 真机细节收口 + 多文件 / 多 Sheet 导入 + 纵向合并与跨表关联融合中心已完成实现与校验，待云端架构师审查）
+- **当前里程碑**：M5.1（多文件自动并入联合分析 + `.xlsx` 动态模块加载 Worker 回退与版本缓存过期防卫已完成实现与校验，待云端架构师审查）
 - **最新更新日期**：2026-12-24
 
 ---
@@ -18,7 +18,8 @@
 | **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | ✅ 已审查通过 | Commit `bea44a1` 已通过审查；3 项精度与 UX 收口已在 M3 同步落地 |
 | **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | ✅ 已审查通过 | 收口 Commit `90fd9e1` 已通过终审，V1 正式验收 |
 | **M4** | 真实感循序渐进多光标演出重构（8 工位任务绑定 + 逐格填数 + 下拉选列算公式 + 拖拽画图框 + `0.5x` 慢放） | ✅ 已审查通过 | Commit `ef5923a` 已通过审查；3 项真机动画与窄屏细节已在 M5 同步收口 |
-| **M5** | M4 真机收口 + 多文件 / 多 Sheet `.xlsx` 批量原子导入 + 纯 TS 纵向合并（Append）与跨表关联（Left Join）融合中心 | 🟡 待审查（已完成实现与校验） | 零新增依赖、`exceljs` 纯懒加载、双产物构建与全量校验通过 |
+| **M5** | M4 真机收口 + 多文件 / 多 Sheet `.xlsx` 批量原子导入 + 纯 TS 纵向合并（Append）与跨表关联（Left Join）融合中心 | ✅ 已审查通过 | 收口 Commit `dcaefc6` 已通过审查 |
+| **M5.1** | 多文件导入默认自动并入联合分析 + Safari/三端 `.xlsx` 动态模块加载 Worker 主线程回退与版本缓存过期提示 | 🟡 待审查（已完成实现与校验） | 零新增依赖、`exceljs` 保持纯懒加载独立 chunk、双产物构建与全量校验通过 |
 
 ---
 
@@ -119,5 +120,21 @@
   - `src/ui/styles.css`：将 `@media (max-width: 767px)` 中的 `.fusion-modal` / `.fusion-two-col` / `.fusion-section-head` / `.fusion-pane-foot` / `.fusion-list-actions` 移动至 M5 基础桌面样式之后的末尾媒体查询块，恢复手机端底部弹层与单列堆叠排版
   - `src/core/multi-table.ts` & `tests/multi-table.test.ts`：`appendTables()` 将全空子表列在类型合并阶段视为 `'unknown'`，避免把其他子表数值/币种/日期列误降级为 `'string'` 或误报 `APPEND_TYPE_COERCED`；提前构建 `colByKey` Map 消除内层 `columns.find(...)` 循环，并补齐正反序回归单测
   - `src/ui/app.ts`：`runAppendOperation()` / `runJoinOperation()` 改为先入工作区并同步去重名 `sourceName` 再调用 `buildDashboardFromTable()`；`ingestFiles()` 在多表融合弹窗打开态（`fusionOpen === true`）追加导入时仅写入工作区、刷新 `syncFusionUi(true)` 与顶部状态栏，不打断弹窗也不在背后抢播动画
+- [x] 云端架构师审查通过（M5 收口 Commit: `dcaefc6`）
+
+---
+
+## M5.1 交付清单与验收记录
+
+- [x] **纯 TS 自动融合决策（`src/core/types.ts`、`src/core/multi-table.ts`）**：新增 `AutoFusionPlan` 与 `planAutoFusion()`（`< 2` 表返回 `'none'`；列重合度 `>= 0.45` 返回 `'append'`；按行数降序主从表调用 `suggestJoinCandidates()` 命中 `overlapRate >= 0.5 && score >= 0.55` 返回 `'join'`；否则 `'none'`）
+- [x] **`.xlsx` 动态模块加载加固（`src/worker/client.ts`、`src/main.ts`、`src/ui/app.ts`）**：
+  - `ComputeClient` 导出 `isModuleLoadError()` 并在 Worker 报错或 `batchResult.failedFiles` 命中 Safari/Chrome/Firefox 动态模块导入错误时自动禁用 Worker 并在主线程重试一次；
+  - `src/main.ts` 注册 `vite:preloadError` 监听配合 `sessionStorage` 60s 冷却防旧缓存崩坏；
+  - `src/ui/app.ts` 针对主线程重试后仍命中的模块加载失败展示清晰中文缓存过期提示与「立即刷新页面」快捷按钮
+- [x] **多文件导入默认自动并入联合分析（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）**：
+  - 多表融合中心工作区清单上方新增「导入多文件 / 多 Sheet 时自动并入联合分析」开关（默认开启），同步更新顶部 Ribbon 导入提示；
+  - 常规多选导入与连续分次导入均自动基于原始 `imported` 表调用 `planAutoFusion()`，原地更新/创建 `autoMergedWorkspaceId` 联合总表立即激活分析（零二次套娃重复累加），并同步维护删表/清空工作区时的状态清理
+- [x] **单元测试与双模式构建校验**：补齐 `tests/multi-table.test.ts`（`planAutoFusion` 三分支覆盖）与 `tests/worker-client.test.ts`（三端报错识别与模拟 Safari Worker 失败自动主线程重试），增量更新 `docs/SPEC.md` 11.5 小节与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+
 
 

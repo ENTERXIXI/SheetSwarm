@@ -5,6 +5,7 @@
  */
 
 import type {
+  AutoFusionPlan,
   CellValue,
   CleanAuditEntry,
   ColumnMeta,
@@ -692,3 +693,78 @@ export function joinTables(
     },
   };
 }
+
+const AUTO_APPEND_OVERLAP_THRESHOLD = 0.45;
+const AUTO_JOIN_OVERLAP_THRESHOLD = 0.5;
+const AUTO_JOIN_SCORE_THRESHOLD = 0.55;
+
+/**
+ * Deterministically decide whether a set of imported workspace tables should be
+ * auto-appended (high schema overlap), auto-joined (high-confidence join key),
+ * or left separate (`none`).
+ */
+export function planAutoFusion(items: WorkspaceTableItem[]): AutoFusionPlan {
+  if (items.length < 2) {
+    return {
+      strategy: 'none',
+      reason: '表数量不足 2 张',
+    };
+  }
+
+  const overlap = computeSchemaOverlap(items.map((item) => item.table));
+  if (overlap >= AUTO_APPEND_OVERLAP_THRESHOLD) {
+    return {
+      strategy: 'append',
+      itemIds: items.map((item) => item.id),
+      overlap,
+    };
+  }
+
+  const ordered =
+    items.length === 2
+      ? [...items].sort((a, b) => b.table.rows.length - a.table.rows.length)
+      : [...items]
+          .sort((a, b) => b.table.rows.length - a.table.rows.length)
+          .slice(0, 2);
+
+  const [left, right] = ordered;
+  if (left && right) {
+    if (right.table.columns.length >= 2) {
+      const topCandidate = suggestJoinCandidates(left.table, right.table)[0];
+      if (
+        topCandidate &&
+        topCandidate.overlapRate >= AUTO_JOIN_OVERLAP_THRESHOLD &&
+        topCandidate.score >= AUTO_JOIN_SCORE_THRESHOLD
+      ) {
+        return {
+          strategy: 'join',
+          leftId: left.id,
+          rightId: right.id,
+          candidate: topCandidate,
+        };
+      }
+    }
+
+    if (left.table.columns.length >= 2) {
+      const reverseCandidate = suggestJoinCandidates(right.table, left.table)[0];
+      if (
+        reverseCandidate &&
+        reverseCandidate.overlapRate >= AUTO_JOIN_OVERLAP_THRESHOLD &&
+        reverseCandidate.score >= AUTO_JOIN_SCORE_THRESHOLD
+      ) {
+        return {
+          strategy: 'join',
+          leftId: right.id,
+          rightId: left.id,
+          candidate: reverseCandidate,
+        };
+      }
+    }
+  }
+
+  return {
+    strategy: 'none',
+    reason: '各表字段结构差异较大且未检测到高置信度关联键',
+  };
+}
+

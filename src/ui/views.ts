@@ -164,6 +164,7 @@ export interface WorkspaceDom {
   fusionCountPill: HTMLElement;
   fusionAddMoreBtn: HTMLButtonElement;
   fusionClearBtn: HTMLButtonElement;
+  fusionAutoMergeCheckbox: HTMLInputElement;
   fusionTableList: HTMLElement;
   fusionTabAppendBtn: HTMLButtonElement;
   fusionTabJoinBtn: HTMLButtonElement;
@@ -266,7 +267,8 @@ export function createWorkspaceDom(
   const importBtn = document.createElement('button');
   importBtn.type = 'button';
   importBtn.className = 'btn btn-import';
-  importBtn.title = '支持多选导入 .csv / .tsv / .txt / .xlsx（含多 Sheet），也可直接拖拽或 Ctrl+V 粘贴';
+  importBtn.title =
+    '支持多选或分次导入 .csv / .tsv / .txt / .xlsx（含多 Sheet），多文件默认自动并入联合分析，也可直接拖拽或 Ctrl+V 粘贴';
   importBtn.append(ICONS.upload(), document.createTextNode('导入表格'));
 
   const fileInput = document.createElement('input');
@@ -278,7 +280,7 @@ export function createWorkspaceDom(
 
   const importHint = document.createElement('span');
   importHint.className = 'import-hint';
-  importHint.textContent = '支持多文件拖拽 / Ctrl+V';
+  importHint.textContent = '支持多文件自动合并分析 / 拖拽 / Ctrl+V';
 
   ribbonLeft.append(brandGroup, presetSelect, importBtn, fileInput, importHint);
 
@@ -963,10 +965,24 @@ export function createWorkspaceDom(
   fusionListActions.append(fusionAddMoreBtn, fusionClearBtn);
   fusionListHead.append(fusionListLabel, fusionListActions);
 
+  const fusionAutoMergeBar = document.createElement('div');
+  fusionAutoMergeBar.className = 'fusion-automerge-bar';
+  const autoMergeLbl = document.createElement('label');
+  autoMergeLbl.className = 'checkbox-label fusion-automerge-label';
+  const fusionAutoMergeCheckbox = document.createElement('input');
+  fusionAutoMergeCheckbox.type = 'checkbox';
+  fusionAutoMergeCheckbox.id = 'ss-fusion-automerge';
+  fusionAutoMergeCheckbox.checked = true;
+  autoMergeLbl.append(
+    fusionAutoMergeCheckbox,
+    document.createTextNode('导入多文件 / 多 Sheet 时自动并入联合分析'),
+  );
+  fusionAutoMergeBar.appendChild(autoMergeLbl);
+
   const fusionTableList = document.createElement('div');
   fusionTableList.className = 'fusion-table-list';
 
-  fusionListSection.append(fusionListHead, fusionTableList);
+  fusionListSection.append(fusionListHead, fusionAutoMergeBar, fusionTableList);
 
   // Tab Switcher
   const fusionTabs = document.createElement('div');
@@ -1205,6 +1221,7 @@ export function createWorkspaceDom(
     fusionCountPill,
     fusionAddMoreBtn,
     fusionClearBtn,
+    fusionAutoMergeCheckbox,
     fusionTableList,
     fusionTabAppendBtn,
     fusionTabJoinBtn,

@@ -523,3 +523,9 @@ export interface BatchIngestOutput {
   failedFiles: BatchIngestFailedFile[];
 }
 
+export type AutoFusionPlan =
+  | { strategy: 'append'; itemIds: string[]; overlap: number }
+  | { strategy: 'join'; leftId: string; rightId: string; candidate: JoinCandidate }
+  | { strategy: 'none'; reason: string };
+
+

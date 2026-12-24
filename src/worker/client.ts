@@ -18,6 +18,21 @@ interface PendingTask {
   reject: (reason: Error) => void;
 }
 
+const MODULE_IMPORT_ERROR_RE =
+  /importing a module script failed|failed to fetch dynamically imported module|error loading dynamically imported module/i;
+
+function isModuleImportErrorMessage(msg: string): boolean {
+  return MODULE_IMPORT_ERROR_RE.test(msg);
+}
+
+/**
+ * Detect Safari / Chrome / Firefox dynamic ES module import errors (e.g. Worker
+ * dynamic import failure or stale deployment chunk 404).
+ */
+export function isModuleLoadError(msg: string): boolean {
+  return isModuleImportErrorMessage(msg);
+}
+
 export class ComputeClient {
   private worker: Worker | null = null;
   private workerDisabled = false;
@@ -145,10 +160,21 @@ export class ComputeClient {
 
         if (msg.ok) {
           if ('batchResult' in msg) {
+            const hasModuleImportErr = msg.batchResult.failedFiles.some((f) =>
+              isModuleImportErrorMessage(f.error),
+            );
+            if (hasModuleImportErr) {
+              this.disableWorkerAndFallbackPending();
+              this.runOnMainThread(task.request).then(task.resolve, task.reject);
+              return;
+            }
             task.resolve(msg.batchResult);
           } else {
             task.resolve(msg.result);
           }
+        } else if (isModuleImportErrorMessage(msg.error)) {
+          this.disableWorkerAndFallbackPending();
+          this.runOnMainThread(task.request).then(task.resolve, task.reject);
         } else {
           task.reject(new Error(msg.error));
         }
