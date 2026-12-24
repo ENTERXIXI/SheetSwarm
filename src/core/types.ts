@@ -277,6 +277,7 @@ export interface DashboardSpec {
   charts: ChartSpec[];
   events: SwarmEvent[];
   degradedTwoColumnMode?: boolean;
+  resolvedMapping?: ProfileOverrides;
 }
 
 export type PresetId = 'ecommerce' | 'personal-ledger';
@@ -333,4 +334,96 @@ export type ComputeWorkerResponse =
       ok: false;
       error: string;
     };
+
+/* ============================================================================
+ * M3 Incremental Contracts (Mapping Overrides, Sanitized AI, Multi-Format Export)
+ * ============================================================================ */
+
+export interface ProfileOverrides {
+  primaryMetricKey?: string;
+  secondaryMetricKey?: string | null;
+  primaryDimensionKey?: string;
+  secondaryDimensionKey?: string | null;
+}
+
+export interface SanitizedColumnStat {
+  label: string;
+  type: ColumnType;
+  nonNullCount: number;
+  nullCount: number;
+  uniqueCount: number;
+  isDimension: boolean;
+  isMetric: boolean;
+  min?: number | string;
+  max?: number | string;
+  sum?: number;
+  mean?: number;
+}
+
+export interface SanitizedChartSummary {
+  title: string;
+  kind: ChartKind;
+  unit?: string;
+  topBuckets: Array<{ label: string; value: number }>;
+}
+
+export interface SanitizedAnomalyDigest {
+  rowNumber: number;
+  columnLabel: string;
+  value: number | null;
+  deviationNote: string;
+}
+
+export interface SanitizedBusinessDigest {
+  sourceName: string;
+  title: string;
+  rowCount: number;
+  columnCount: number;
+  cleanedCellCount: number;
+  degradedTwoColumnMode: boolean;
+  columns: SanitizedColumnStat[];
+  metrics: Array<{
+    label: string;
+    formattedValue: string;
+    value: number;
+    formula?: string;
+  }>;
+  charts: SanitizedChartSummary[];
+  anomalies: SanitizedAnomalyDigest[];
+}
+
+export interface AiEndpointConfig {
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface InsightItem {
+  id: string;
+  category: 'overview' | 'concentration' | 'anomaly' | 'ai';
+  title: string;
+  detail: string;
+}
+
+export interface ExportedChartImage {
+  id: string;
+  title: string;
+  subtitle?: string;
+  kind: ChartKind;
+  act: DashboardAct;
+  dataUrl: string;
+}
+
+export interface WorkbookExportPayload {
+  table: DataTable;
+  dashboard: DashboardSpec;
+  chartImages: ExportedChartImage[];
+  insights: InsightItem[];
+  aiSummaryText?: string;
+  exportedAt?: string;
+  overrides?: ProfileOverrides;
+}
+
 

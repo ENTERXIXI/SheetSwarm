@@ -1,14 +1,18 @@
+import { AI_ENDPOINT_PRESETS } from '../core/ai-client';
 import type {
   CellValue,
   ChartSpec,
   CleanAuditEntry,
   ColumnMeta,
   DashboardAct,
+  DashboardSpec,
   DataTable,
   FlagAnomalyEvent,
+  InsightItem,
   MetricSummary,
   PresetBundle,
   PresetId,
+  ProfileOverrides,
 } from '../core/types';
 import type { SwarmSpeed } from '../engines/swarm-canvas';
 
@@ -52,6 +56,19 @@ export const ICONS = {
     createIcon(
       'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
     ),
+  sliders: () =>
+    createIcon(
+      'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4',
+    ),
+  brain: () =>
+    createIcon(
+      'M12 3a5 5 0 0 0-5 5c0 1.4.6 2.6 1.5 3.5L9 15h6l.5-3.5A5 5 0 0 0 12 3zM9 18h6M10 21h4',
+    ),
+  download: () =>
+    createIcon(
+      'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+    ),
+  chevronDown: () => createIcon('M6 9l6 6 6-6'),
 };
 
 export type BannerTone = 'info' | 'warn' | 'error';
@@ -66,6 +83,14 @@ export interface WorkspaceDom {
   speedButtons: Map<SwarmSpeed, HTMLButtonElement>;
   modeShowcaseBtn: HTMLButtonElement;
   modeInstantBtn: HTMLButtonElement;
+  mappingBtn: HTMLButtonElement;
+  aiBtn: HTMLButtonElement;
+  exportWrap: HTMLElement;
+  exportBtn: HTMLButtonElement;
+  exportMenu: HTMLElement;
+  exportXlsxBtn: HTMLButtonElement;
+  exportPngBtn: HTMLButtonElement;
+  exportHtmlBtn: HTMLButtonElement;
   statusPill: HTMLElement;
   statusText: HTMLElement;
   statusCounter: HTMLElement;
@@ -94,6 +119,33 @@ export interface WorkspaceDom {
   act3Grid: HTMLElement;
   sheetTabs: Map<DashboardAct, HTMLButtonElement>;
   footerMeta: HTMLElement;
+  // M3 Mapping Drawer
+  mappingBackdrop: HTMLElement;
+  mappingDrawer: HTMLElement;
+  mappingCloseBtn: HTMLButtonElement;
+  mappingBadge: HTMLElement;
+  mappingPrimaryMetric: HTMLSelectElement;
+  mappingSecondaryMetric: HTMLSelectElement;
+  mappingPrimaryDim: HTMLSelectElement;
+  mappingSecondaryDim: HTMLSelectElement;
+  mappingApplyBtn: HTMLButtonElement;
+  mappingResetBtn: HTMLButtonElement;
+  // M3 AI Insights Modal
+  aiBackdrop: HTMLElement;
+  aiModal: HTMLElement;
+  aiCloseBtn: HTMLButtonElement;
+  aiLocalList: HTMLElement;
+  aiStreamSection: HTMLElement;
+  aiStreamOutput: HTMLElement;
+  aiStreamStatus: HTMLElement;
+  aiPresetButtons: Map<string, HTMLButtonElement>;
+  aiBaseUrlInput: HTMLInputElement;
+  aiModelInput: HTMLInputElement;
+  aiApiKeyInput: HTMLInputElement;
+  aiRememberCheckbox: HTMLInputElement;
+  aiClearKeyBtn: HTMLButtonElement;
+  aiGenerateBtn: HTMLButtonElement;
+  aiAbortBtn: HTMLButtonElement;
 }
 
 export function columnLetter(index: number): string {
@@ -238,7 +290,85 @@ export function createWorkspaceDom(
   modeInstantBtn.append(ICONS.bolt(), document.createTextNode('极速模式'));
 
   modeGroup.append(modeShowcaseBtn, modeInstantBtn);
-  ribbonControls.append(replayBtn, togglePlayBtn, speedGroup, modeGroup);
+
+  const mappingBtn = document.createElement('button');
+  mappingBtn.type = 'button';
+  mappingBtn.className = 'btn btn-m3';
+  mappingBtn.title = '手动调整主/次指标与主/次分类维度并重算看板';
+  mappingBtn.append(ICONS.sliders(), document.createTextNode('口径微调'));
+
+  const aiBtn = document.createElement('button');
+  aiBtn.type = 'button';
+  aiBtn.className = 'btn btn-m3 btn-ai';
+  aiBtn.title = '查看本地确定性摘要，或可选接入脱敏 OpenAI 兼容模型生成洞察';
+  aiBtn.append(ICONS.brain(), document.createTextNode('AI 洞察'));
+
+  const exportWrap = document.createElement('div');
+  exportWrap.className = 'export-dropdown';
+
+  const exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.className = 'btn btn-export';
+  exportBtn.setAttribute('aria-haspopup', 'menu');
+  exportBtn.setAttribute('aria-expanded', 'false');
+  exportBtn.append(
+    ICONS.download(),
+    document.createTextNode('导出交付'),
+    ICONS.chevronDown(),
+  );
+
+  const exportMenu = document.createElement('div');
+  exportMenu.className = 'export-menu';
+  exportMenu.setAttribute('role', 'menu');
+
+  const exportXlsxBtn = document.createElement('button');
+  exportXlsxBtn.type = 'button';
+  exportXlsxBtn.className = 'export-menu-item';
+  exportXlsxBtn.setAttribute('role', 'menuitem');
+  const xlsxMain = document.createElement('span');
+  xlsxMain.className = 'export-item-title';
+  xlsxMain.textContent = '导出三页式 .xlsx 成品';
+  const xlsxSub = document.createElement('span');
+  xlsxSub.className = 'export-item-sub';
+  xlsxSub.textContent = '清洗明细 + 真 SUMIF 公式汇总 + 2x 高清图表';
+  exportXlsxBtn.append(xlsxMain, xlsxSub);
+
+  const exportPngBtn = document.createElement('button');
+  exportPngBtn.type = 'button';
+  exportPngBtn.className = 'export-menu-item';
+  exportPngBtn.setAttribute('role', 'menuitem');
+  const pngMain = document.createElement('span');
+  pngMain.className = 'export-item-title';
+  pngMain.textContent = '导出高清 PNG 长图';
+  const pngSub = document.createElement('span');
+  pngSub.className = 'export-item-sub';
+  pngSub.textContent = 'Retina 2x 原生合成 · 适合手机与汇报分享';
+  exportPngBtn.append(pngMain, pngSub);
+
+  const exportHtmlBtn = document.createElement('button');
+  exportHtmlBtn.type = 'button';
+  exportHtmlBtn.className = 'export-menu-item';
+  exportHtmlBtn.setAttribute('role', 'menuitem');
+  const htmlMain = document.createElement('span');
+  htmlMain.className = 'export-item-title';
+  htmlMain.textContent = '导出离线 HTML 报告';
+  const htmlSub = document.createElement('span');
+  htmlSub.className = 'export-item-sub';
+  htmlSub.textContent = '单文件自包含 · 零外链双击即开';
+  exportHtmlBtn.append(htmlMain, htmlSub);
+
+  exportMenu.append(exportXlsxBtn, exportPngBtn, exportHtmlBtn);
+  exportWrap.append(exportBtn, exportMenu);
+
+  ribbonControls.append(
+    replayBtn,
+    togglePlayBtn,
+    speedGroup,
+    modeGroup,
+    mappingBtn,
+    aiBtn,
+    exportWrap,
+  );
 
   const ribbonRight = document.createElement('div');
   ribbonRight.className = 'ribbon-right';
@@ -452,7 +582,275 @@ export function createWorkspaceDom(
 
   sheetTabsBar.append(tabsList, footerMeta);
 
-  shell.append(ribbon, workspaceBody, sheetTabsBar, dropOverlay);
+  // ---------------- M3: Mapping Adjustment Slide-out Drawer ----------------
+  const mappingBackdrop = document.createElement('div');
+  mappingBackdrop.className = 'modal-backdrop';
+  mappingBackdrop.setAttribute('aria-hidden', 'true');
+
+  const mappingDrawer = document.createElement('aside');
+  mappingDrawer.className = 'mapping-drawer';
+  mappingDrawer.setAttribute('role', 'dialog');
+  mappingDrawer.setAttribute('aria-label', '口径微调抽屉');
+
+  const mappingHead = document.createElement('div');
+  mappingHead.className = 'panel-header';
+
+  const mappingTitleGroup = document.createElement('div');
+  mappingTitleGroup.className = 'panel-title-group';
+  const mappingTitle = document.createElement('h2');
+  mappingTitle.className = 'panel-title';
+  mappingTitle.textContent = '分析口径微调';
+  const mappingBadge = document.createElement('span');
+  mappingBadge.className = 'panel-status-badge';
+  mappingBadge.textContent = '自动推荐';
+  mappingTitleGroup.append(mappingTitle, mappingBadge);
+
+  const mappingCloseBtn = document.createElement('button');
+  mappingCloseBtn.type = 'button';
+  mappingCloseBtn.className = 'panel-close-btn';
+  mappingCloseBtn.setAttribute('aria-label', '关闭口径微调抽屉');
+  mappingCloseBtn.appendChild(ICONS.close());
+
+  mappingHead.append(mappingTitleGroup, mappingCloseBtn);
+
+  const mappingBody = document.createElement('div');
+  mappingBody.className = 'panel-body';
+
+  const mappingHint = document.createElement('p');
+  mappingHint.className = 'panel-desc';
+  mappingHint.textContent =
+    '自定义主/次汇总指标与主/次分类维度，点击「应用重算」立即基于全量数据确定性刷新 KPI 与全部图表。';
+
+  const createFieldGroup = (
+    labelText: string,
+    id: string,
+  ): { wrap: HTMLElement; select: HTMLSelectElement } => {
+    const wrap = document.createElement('label');
+    wrap.className = 'form-field';
+    wrap.htmlFor = id;
+    const lbl = document.createElement('span');
+    lbl.className = 'form-label';
+    lbl.textContent = labelText;
+    const sel = document.createElement('select');
+    sel.className = 'form-select';
+    sel.id = id;
+    wrap.append(lbl, sel);
+    return { wrap, select: sel };
+  };
+
+  const fPrimaryMetric = createFieldGroup('主指标（KPI / 主聚合值）', 'ss-primary-metric');
+  const fSecondaryMetric = createFieldGroup('次指标（对比趋势 / 气泡 X 轴）', 'ss-secondary-metric');
+  const fPrimaryDim = createFieldGroup('主分类维度（占比 / 排行 / 树图父层）', 'ss-primary-dim');
+  const fSecondaryDim = createFieldGroup('次分类维度（热力 / 桑基 / 树图子层）', 'ss-secondary-dim');
+
+  mappingBody.append(
+    mappingHint,
+    fPrimaryMetric.wrap,
+    fSecondaryMetric.wrap,
+    fPrimaryDim.wrap,
+    fSecondaryDim.wrap,
+  );
+
+  const mappingFoot = document.createElement('div');
+  mappingFoot.className = 'panel-footer';
+
+  const mappingResetBtn = document.createElement('button');
+  mappingResetBtn.type = 'button';
+  mappingResetBtn.className = 'btn';
+  mappingResetBtn.textContent = '恢复自动';
+
+  const mappingApplyBtn = document.createElement('button');
+  mappingApplyBtn.type = 'button';
+  mappingApplyBtn.className = 'btn btn-primary';
+  mappingApplyBtn.textContent = '应用重算';
+
+  mappingFoot.append(mappingResetBtn, mappingApplyBtn);
+  mappingDrawer.append(mappingHead, mappingBody, mappingFoot);
+
+  // ---------------- M3: Sanitized AI Insights Modal ----------------
+  const aiBackdrop = document.createElement('div');
+  aiBackdrop.className = 'modal-backdrop';
+  aiBackdrop.setAttribute('aria-hidden', 'true');
+
+  const aiModal = document.createElement('section');
+  aiModal.className = 'ai-modal';
+  aiModal.setAttribute('role', 'dialog');
+  aiModal.setAttribute('aria-label', '经营洞察与脱敏 AI 摘要');
+
+  const aiHead = document.createElement('div');
+  aiHead.className = 'panel-header';
+
+  const aiTitleGroup = document.createElement('div');
+  aiTitleGroup.className = 'panel-title-group';
+  const aiTitle = document.createElement('h2');
+  aiTitle.className = 'panel-title';
+  aiTitle.textContent = '经营洞察与脱敏 AI 摘要';
+  const aiPrivacyTag = document.createElement('span');
+  aiPrivacyTag.className = 'privacy-pill';
+  aiPrivacyTag.textContent = '原始明细零上传';
+  aiTitleGroup.append(aiTitle, aiPrivacyTag);
+
+  const aiCloseBtn = document.createElement('button');
+  aiCloseBtn.type = 'button';
+  aiCloseBtn.className = 'panel-close-btn';
+  aiCloseBtn.setAttribute('aria-label', '关闭 AI 洞察弹窗');
+  aiCloseBtn.appendChild(ICONS.close());
+
+  aiHead.append(aiTitleGroup, aiCloseBtn);
+
+  const aiBody = document.createElement('div');
+  aiBody.className = 'panel-body';
+
+  const aiLocalHeading = document.createElement('div');
+  aiLocalHeading.className = 'ai-section-label';
+  aiLocalHeading.textContent = '免费本地确定性洞察（零 API Key · 100% 本地算术生成）';
+
+  const aiLocalList = document.createElement('div');
+  aiLocalList.className = 'ai-local-list';
+
+  const aiStreamSection = document.createElement('div');
+  aiStreamSection.className = 'ai-stream-box';
+  const aiStreamHead = document.createElement('div');
+  aiStreamHead.className = 'ai-stream-head';
+  const aiStreamTitle = document.createElement('span');
+  aiStreamTitle.textContent = 'AI 深度解读（基于脱敏统计摘要）';
+  const aiStreamStatus = document.createElement('span');
+  aiStreamStatus.className = 'ai-stream-status';
+  aiStreamStatus.textContent = '未生成';
+  aiStreamHead.append(aiStreamTitle, aiStreamStatus);
+
+  const aiStreamOutput = document.createElement('div');
+  aiStreamOutput.className = 'ai-stream-output';
+  aiStreamOutput.textContent = '配置下方 OpenAI 兼容接口（或本地 Ollama）后，点击「生成 AI 洞察」即可流式输出中文深度建议。';
+
+  aiStreamSection.append(aiStreamHead, aiStreamOutput);
+
+  const aiConfigDetails = document.createElement('details');
+  aiConfigDetails.className = 'ai-config-details';
+
+  const aiConfigSummary = document.createElement('summary');
+  aiConfigSummary.className = 'ai-config-summary';
+  aiConfigSummary.textContent = '可选：配置 OpenAI 兼容 API / 本地 Ollama（仅发送脱敏摘要）';
+
+  const aiConfigInner = document.createElement('div');
+  aiConfigInner.className = 'ai-config-inner';
+
+  const aiPresetRow = document.createElement('div');
+  aiPresetRow.className = 'ai-preset-row';
+  const aiPresetLbl = document.createElement('span');
+  aiPresetLbl.className = 'ai-preset-lbl';
+  aiPresetLbl.textContent = '快捷填充：';
+  aiPresetRow.appendChild(aiPresetLbl);
+
+  const aiPresetButtons = new Map<string, HTMLButtonElement>();
+  for (const preset of AI_ENDPOINT_PRESETS) {
+    const pBtn = document.createElement('button');
+    pBtn.type = 'button';
+    pBtn.className = 'ai-preset-chip';
+    pBtn.textContent = preset.label;
+    aiPresetButtons.set(preset.id, pBtn);
+    aiPresetRow.appendChild(pBtn);
+  }
+
+  const createTextInput = (
+    labelText: string,
+    id: string,
+    type: 'text' | 'url' | 'password',
+    placeholder: string,
+  ): { wrap: HTMLElement; input: HTMLInputElement } => {
+    const wrap = document.createElement('label');
+    wrap.className = 'form-field';
+    wrap.htmlFor = id;
+    const lbl = document.createElement('span');
+    lbl.className = 'form-label';
+    lbl.textContent = labelText;
+    const input = document.createElement('input');
+    input.className = 'form-input';
+    input.id = id;
+    input.type = type;
+    input.placeholder = placeholder;
+    input.autocomplete = 'off';
+    wrap.append(lbl, input);
+    return { wrap, input };
+  };
+
+  const fBaseUrl = createTextInput(
+    '接口地址（Base URL）',
+    'ss-ai-baseurl',
+    'url',
+    'https://api.deepseek.com/v1 或 http://localhost:11434/v1',
+  );
+  const fModel = createTextInput(
+    '模型名称（Model）',
+    'ss-ai-model',
+    'text',
+    'deepseek-chat / gpt-4o-mini / qwen2.5:7b',
+  );
+  const fApiKey = createTextInput(
+    'API Key（本地 Ollama 可留空）',
+    'ss-ai-apikey',
+    'password',
+    'sk-...',
+  );
+
+  const aiPersistRow = document.createElement('div');
+  aiPersistRow.className = 'ai-persist-row';
+
+  const rememberLbl = document.createElement('label');
+  rememberLbl.className = 'checkbox-label';
+  const aiRememberCheckbox = document.createElement('input');
+  aiRememberCheckbox.type = 'checkbox';
+  aiRememberCheckbox.id = 'ss-ai-remember';
+  rememberLbl.append(
+    aiRememberCheckbox,
+    document.createTextNode('记住配置到本机 localStorage'),
+  );
+
+  const aiClearKeyBtn = document.createElement('button');
+  aiClearKeyBtn.type = 'button';
+  aiClearKeyBtn.className = 'btn btn-subtle-danger';
+  aiClearKeyBtn.textContent = '清除密钥';
+
+  aiPersistRow.append(rememberLbl, aiClearKeyBtn);
+
+  aiConfigInner.append(
+    aiPresetRow,
+    fBaseUrl.wrap,
+    fModel.wrap,
+    fApiKey.wrap,
+    aiPersistRow,
+  );
+  aiConfigDetails.append(aiConfigSummary, aiConfigInner);
+
+  aiBody.append(aiLocalHeading, aiLocalList, aiStreamSection, aiConfigDetails);
+
+  const aiFoot = document.createElement('div');
+  aiFoot.className = 'panel-footer';
+
+  const aiAbortBtn = document.createElement('button');
+  aiAbortBtn.type = 'button';
+  aiAbortBtn.className = 'btn';
+  aiAbortBtn.textContent = '中止生成';
+  aiAbortBtn.disabled = true;
+
+  const aiGenerateBtn = document.createElement('button');
+  aiGenerateBtn.type = 'button';
+  aiGenerateBtn.className = 'btn btn-primary';
+  aiGenerateBtn.append(ICONS.sparkles(), document.createTextNode('生成 AI 洞察'));
+
+  aiFoot.append(aiAbortBtn, aiGenerateBtn);
+  aiModal.append(aiHead, aiBody, aiFoot);
+
+  shell.append(
+    ribbon,
+    workspaceBody,
+    sheetTabsBar,
+    dropOverlay,
+    mappingBackdrop,
+    mappingDrawer,
+    aiBackdrop,
+    aiModal,
+  );
   root.appendChild(shell);
 
   return {
@@ -465,6 +863,14 @@ export function createWorkspaceDom(
     speedButtons,
     modeShowcaseBtn,
     modeInstantBtn,
+    mappingBtn,
+    aiBtn,
+    exportWrap,
+    exportBtn,
+    exportMenu,
+    exportXlsxBtn,
+    exportPngBtn,
+    exportHtmlBtn,
     statusPill,
     statusText,
     statusCounter,
@@ -493,6 +899,31 @@ export function createWorkspaceDom(
     act3Grid,
     sheetTabs,
     footerMeta,
+    mappingBackdrop,
+    mappingDrawer,
+    mappingCloseBtn,
+    mappingBadge,
+    mappingPrimaryMetric: fPrimaryMetric.select,
+    mappingSecondaryMetric: fSecondaryMetric.select,
+    mappingPrimaryDim: fPrimaryDim.select,
+    mappingSecondaryDim: fSecondaryDim.select,
+    mappingApplyBtn,
+    mappingResetBtn,
+    aiBackdrop,
+    aiModal,
+    aiCloseBtn,
+    aiLocalList,
+    aiStreamSection,
+    aiStreamOutput,
+    aiStreamStatus,
+    aiPresetButtons,
+    aiBaseUrlInput: fBaseUrl.input,
+    aiModelInput: fModel.input,
+    aiApiKeyInput: fApiKey.input,
+    aiRememberCheckbox,
+    aiClearKeyBtn,
+    aiGenerateBtn,
+    aiAbortBtn,
   };
 }
 
@@ -899,4 +1330,112 @@ export function setCustomPresetOption(
   }
   select.value = '__custom__';
 }
+
+export function renderMappingDrawerOptions(
+  dom: WorkspaceDom,
+  table: DataTable,
+  dashboard: DashboardSpec,
+  activeOverrides: ProfileOverrides | null,
+): void {
+  const numericCols = table.columns.filter(
+    (c) => c.type === 'currency' || c.type === 'number' || c.type === 'percent',
+  );
+  const dimCols = table.columns.filter(
+    (c) => c.type === 'string' || c.type === 'date' || c.type === 'boolean',
+  );
+  const allDimCandidates = dimCols.length > 0 ? dimCols : table.columns;
+
+  const resolved = dashboard.resolvedMapping ?? {};
+  const isCustom = activeOverrides !== null;
+
+  dom.mappingBadge.textContent = isCustom ? '已手动微调' : '自动推荐';
+  dom.mappingBadge.classList.toggle('is-custom', isCustom);
+  dom.mappingBtn.classList.toggle('is-active-override', isCustom);
+
+  const fillSelect = (
+    select: HTMLSelectElement,
+    cols: ColumnMeta[],
+    selectedValue: string,
+    extraOptions: Array<{ value: string; label: string }> = [],
+  ) => {
+    select.innerHTML = '';
+    for (const extra of extraOptions) {
+      const opt = document.createElement('option');
+      opt.value = extra.value;
+      opt.textContent = extra.label;
+      select.appendChild(opt);
+    }
+    for (const col of cols) {
+      const opt = document.createElement('option');
+      opt.value = col.key;
+      opt.textContent = `${col.label}（${col.type}）`;
+      select.appendChild(opt);
+    }
+    if (Array.from(select.options).some((o) => o.value === selectedValue)) {
+      select.value = selectedValue;
+    } else if (select.options.length > 0) {
+      select.selectedIndex = 0;
+    }
+  };
+
+  const pMetricVal =
+    activeOverrides?.primaryMetricKey ?? resolved.primaryMetricKey ?? '';
+  fillSelect(
+    dom.mappingPrimaryMetric,
+    numericCols,
+    pMetricVal,
+    numericCols.length === 0
+      ? [{ value: '', label: '无可用数值列（按记录数统计）' }]
+      : [{ value: '', label: '自动推荐主指标' }],
+  );
+
+  const sMetricVal =
+    activeOverrides?.secondaryMetricKey === null
+      ? '__none__'
+      : activeOverrides?.secondaryMetricKey ??
+        (resolved.secondaryMetricKey ?? '');
+  fillSelect(dom.mappingSecondaryMetric, numericCols, sMetricVal, [
+    { value: '', label: '自动推荐次指标' },
+    { value: '__none__', label: '不使用次指标' },
+  ]);
+
+  const pDimVal =
+    activeOverrides?.primaryDimensionKey ?? resolved.primaryDimensionKey ?? '';
+  fillSelect(dom.mappingPrimaryDim, allDimCandidates, pDimVal, [
+    { value: '', label: '自动推荐主维度' },
+  ]);
+
+  const sDimVal =
+    activeOverrides?.secondaryDimensionKey === null
+      ? '__none__'
+      : activeOverrides?.secondaryDimensionKey ??
+        (resolved.secondaryDimensionKey ?? '');
+  fillSelect(dom.mappingSecondaryDim, allDimCandidates, sDimVal, [
+    { value: '', label: '自动推荐次维度' },
+    { value: '__none__', label: '不使用次维度' },
+  ]);
+}
+
+export function renderLocalInsightsList(
+  container: HTMLElement,
+  insights: InsightItem[],
+): void {
+  container.innerHTML = '';
+  for (const item of insights) {
+    const card = document.createElement('article');
+    card.className = `ai-insight-card is-${item.category}`;
+
+    const title = document.createElement('h3');
+    title.className = 'ai-insight-title';
+    title.textContent = item.title;
+
+    const detail = document.createElement('p');
+    detail.className = 'ai-insight-detail';
+    detail.textContent = item.detail;
+
+    card.append(title, detail);
+    container.appendChild(card);
+  }
+}
+
 

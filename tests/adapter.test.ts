@@ -167,4 +167,28 @@ describe('L1 universal adapter engine (adapter.ts)', () => {
       ),
     ).toThrow(/有效明细数据行/);
   });
+
+  it('prevents plain integer discount/score columns without % from being misclassified as percent', () => {
+    const matrix: unknown[][] = [
+      ['商品', '折扣', '转化率', '满意度评分'],
+      ['A', 85, 0.142, 92],
+      ['B', 90, 0.215, 88],
+      ['C', 80, 0.186, 95],
+      ['D', 95, 0.125, 90],
+      ['E', 88, 0.164, 91],
+    ];
+
+    const built = buildTableFromMatrix(matrix, 'discounts.xlsx');
+    const discountCol = built.table.columns.find((c) => c.label === '折扣')!;
+    const cvrCol = built.table.columns.find((c) => c.label === '转化率')!;
+    const scoreCol = built.table.columns.find((c) => c.label === '满意度评分')!;
+
+    // Plain integers like 85 / 92 must stay 'number' (NOT 'percent' -> 8500.0%)
+    expect(discountCol.type).toBe('number');
+    expect(scoreCol.type).toBe('number');
+    // Decimal ratios with >=80% |v| <= 2 and ratio keyword header classify as 'percent'
+    expect(cvrCol.type).toBe('percent');
+    expect(built.table.rows[0][cvrCol.key]).toBe(0.142);
+  });
 });
+

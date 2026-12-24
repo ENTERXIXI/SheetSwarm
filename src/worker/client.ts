@@ -8,7 +8,6 @@ import type {
   ComputeWorkerResponse,
   IngestResult,
 } from '../core/types';
-import { executeIngestRequest } from './pipeline';
 import { createComputeWorker } from './spawn-worker';
 
 interface PendingTask {
@@ -28,6 +27,10 @@ export class ComputeClient {
     if (import.meta.env.MODE === 'singlefile' || typeof Worker === 'undefined') {
       this.workerDisabled = true;
     }
+  }
+
+  public isUsingWorker(): boolean {
+    return !this.workerDisabled && this.worker !== null;
   }
 
   public async parseCsvBytes(
@@ -193,6 +196,7 @@ export class ComputeClient {
     if (request.requestId !== this.latestRequestId) {
       return null;
     }
+    const { executeIngestRequest } = await import('./pipeline');
     const result = await executeIngestRequest(request);
     if (request.requestId !== this.latestRequestId) {
       return null;

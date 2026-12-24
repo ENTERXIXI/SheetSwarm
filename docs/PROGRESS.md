@@ -4,8 +4,8 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M2（已完成交付与全量校验，待云端架构师审查后进入 M3）
-- **最新更新日期**：2026-12-23
+- **当前里程碑**：M3（V1 收官里程碑已完成交付与全量校验，待云端架构师终审）
+- **最新更新日期**：2026-12-24
 
 ---
 
@@ -15,8 +15,8 @@
 | --- | --- | --- | --- |
 | **M0** | 仓库协作底座 + `docs/SPEC.md` + 极简工程脚手架 + GitHub Pages CI + 冒烟单测 | ✅ 已审查通过 | 审查提出的 3 项小修已在 M1 同步落地 |
 | **M1** | 三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出 | ✅ 已审查通过 | 收口 Commit `077a819` 已通过云端架构师审查 |
-| **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | 🟡 待审查（已完成实现与校验） | 严守边界，未越界实现 M3 `.xlsx` 导出、口径微调抽屉或 AI 客户端 |
-| **M3** | 炫技/极速双模式 + 微调抽屉 + 可选脱敏 AI 摘要 + 三页式带公式 `.xlsx` 导出 + 单文件构建 | ⬜ 未开始 | 待 M2 审查通过后启动 |
+| **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | ✅ 已审查通过 | Commit `bea44a1` 已通过审查；3 项精度与 UX 收口已在 M3 同步落地 |
+| **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | 🟡 待审查（已完成实现与校验） | 零新增运行时依赖，`exceljs` 保持纯懒加载独立 chunk，双产物构建全部通过 |
 
 ---
 
@@ -63,7 +63,27 @@
 - [x] 实现 Web Worker 后台计算与单文件降级链路 `src/worker/`（`compute.worker.ts`、`pipeline.ts`、`client.ts`、`spawn-worker.ts` / `spawn-worker.singlefile.ts`），配置 `vite.config.ts` ES Worker 与 `singlefile` 零外部资产构建，内置递增 `requestId` 丢弃过期并发请求
 - [x] 完成 UI 导入入口与大表保护（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon「导入表格」按钮、全窗口 Drag & Drop 蒙层、全局 `Ctrl/Cmd+V` 剪贴板监听（输入框内放行）、20MB 文件上限、可关闭提示条、2 列降级自适应网格、Act 1 超 200 行大表 DOM 保护、以及 `prefers-reduced-motion` 自动同步 `setInstantReadyFormula()`
 - [x] 新增 3 份彻底脱敏测试样本（`tests/fixtures/dirty-ledger-gbk.csv` 真实 GB18030 编码、`ecommerce-dirty.csv`、`minimal-2col.csv`）及全面 Vitest 单测（`tests/adapter.test.ts`、`tests/profiler.test.ts`、`tests/xlsx-io.test.ts`、`tests/worker-client.test.ts`）
-- [x] 增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile` 全量校验（确认 `exceljs` 在常规构建中被拆分为按需加载 chunk）
+- [x] 云端架构师审查通过（M2 Commit: `bea44a1`）
+
+---
+
+## M3 交付清单与验收记录
+
+- [x] **M2 审查 3 项精度与 UX 收口**：
+  - `src/core/adapter.ts`：`inferColumnType` 增加无 `%` 纯数字 `>= 80%` 满足 $|v| \le 2$ 校验，防止整型折扣/评分（如 `85`）误判为 `percent`
+  - `src/core/profiler.ts`：整型缩放升级为 `10000`（`toScaledInt`/`fromScaledInt`）消除 3~4 位小数误差；`percent` 图表指标输出 `round2(v * 100)` 配合 `%` 单位；混合正负号双向流水在环图/树图/桑基图中自动按绝对值聚合并在 `subtitle` 标注「含双向正负流水，按绝对规模聚合」；自由文本备注/说明列（`NOTE_HEADER_RE`）不再被自动选为默认分类维度
+  - `src/worker/client.ts` & `src/ui/app.ts`：暴露 `isUsingWorker()`、主线程回退改为动态 `await import('./pipeline')`、导入失败 `catch` 恢复 `fxBar` 为 `READY` 公式、按 Worker 状态展示「后台 Worker 计算」/「本地异步计算」、并监听 `window.blur` 防拖拽蒙层卡死
+- [x] **核心类型与口径微调重算**：扩展 `src/core/types.ts`（`ProfileOverrides`、`SanitizedBusinessDigest`、`AiEndpointConfig`、`InsightItem`、`ExportedChartImage`、`WorkbookExportPayload`），`buildDashboardFromTable(table, overrides?)` 支持指定主/次指标与维度并具备非法 key 安全回退
+- [x] **脱敏 AI 洞察引擎**（`src/core/ai-client.ts`，纯 TS 无 DOM）：实现严格不读取 `table.rows` 的 `buildSanitizedDigest()`、零 Key 的 3 条确定性中文洞察 `buildLocalDeterministicInsights()`，以及支持 SSE 流式拼接、普通 JSON 兼容、中止信号与本地 Ollama `OLLAMA_ORIGINS="*"` 提示的 `streamBusinessInsights()`
+- [x] **多形态离线交付引擎**：
+  - `src/engines/charts.ts`：新增 `exportAllChartsOffscreen()` 固定 `760×420` 离屏 2x PNG 导图并即时 `dispose()` 清理 DOM
+  - `src/core/xlsx-io.ts`：新增懒加载 ExcelJS 三页式导出 `exportWorkbookToXlsx()`（`01_清洗后明细` 冻结首行/自动筛选/防公式注入/高亮、`02_智能汇总分析` 跨表 `SUM` KPI 与 Top 30 `SUMIF`/`COUNTIF`/占比/底部 `SUM` 总计及双引号转义、`03_可视化看板` 洞察摘要与 2 列高清图）
+  - `src/core/html-snapshot.ts`：实现严格 `escapeHtml` 防 XSS、零外链的单文件离线 HTML 报告生成器
+  - `src/engines/png-exporter.ts`：使用原生 Canvas 2D 零依赖合成高质感 2x 长图 PNG `Blob`
+- [x] **UI 全链路交互联调**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon 新增「口径微调」滑出抽屉、「AI 洞察」弹窗（本地摘要 + 折叠配置区 + DeepSeek/OpenAI/Ollama 预设 + 显式 `localStorage` 记忆与清除密钥 + 流式输出与中止）、「导出交付」三项一键下载下拉菜单（状态进度胶囊 + `setTimeout(..., 1000)` 释放 Object URL），切预设/导入新表自动重置口径与 AI 缓存
+- [x] **全量 Vitest 单测覆盖**：补齐 `tests/adapter.test.ts`、`tests/profiler.test.ts`、`tests/xlsx-io.test.ts`、`tests/worker-client.test.ts`，新增 `tests/ai-client.test.ts` 与 `tests/html-snapshot.test.ts`（9 个测试文件共 32 项单测全部通过，含 `tests/core-boundary.test.ts` 架构红线守卫）
+- [x] 增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile` 双产物校验
+
 
 
 

@@ -131,4 +131,33 @@
 - `ComputeClient` 在常规 Web 构建中使用 ES Module Web Worker（`vite.config.ts` 配置 `worker.format = 'es'`）后台执行，防止阻塞 60fps 光标；在 `singlefile` 离线构建或 Worker 不可用/初始化失败时自动回退至主线程异步执行，并通过递增 `requestId` 自动丢弃过期并发结果。
 - 工作台统一采用 `hydrateDataset()` 驱动预设与用户导入数据，支持 Ribbon 按钮选文件、全窗口 Drag & Drop、全局 `Ctrl/Cmd+V` 剪贴板粘贴（输入框内放行）、20MB 单文件上限保护、可关闭提示条、2 列降级自适应网格，以及 Act 1 超 200 行大表 DOM 保护（渲染前 200 行 + 命中事件行，全量参与确定性计算）。
 
+---
+
+## 9. M3 增量细化契约（v1.3 追加）
+
+### 9.1 M2 精度与体验收口契约
+- **`inferColumnType()`（`src/core/adapter.ts`）**：无 `%` 符号纯数字列仅在至少 80% 非空样本满足 $|v| \le 2$ 且表头命中比率关键词时才判定为 `'percent'`，防止 `.xlsx` 整型折扣/评分（如 `85`、`92`）误判为 `8500.0%`。
+- **高精度聚合与特殊口径（`src/core/profiler.ts`）**：
+  - 整型缩放因子由 `100` 升级至 `10000`（`toScaledInt` / `fromScaledInt`），消除 3~4 位小数逐行截断误差并保持桑基图 100% 边权守恒；
+  - 排除自由文本备注/说明列（`NOTE_HEADER_RE`）避免误入默认分组维度；
+  - `'percent'` 类型指标输出到 ECharts `dataset` 时统一按 `round2(v * 100)` 映射至百分数刻度并配 `'%'` 单位；
+  - 混合正负号双向流水指标在占比环图、树图、桑基图等非负面积图表中自动按绝对值聚合（防支出行静默丢失），并在对应图表 `subtitle` 中标注「含双向正负流水，按绝对规模聚合」。
+- **Worker 与异常态收口（`src/worker/client.ts` & `src/ui/app.ts`）**：`ComputeClient` 暴露 `isUsingWorker(): boolean` 且主线程回退分支采用动态 `await import('./pipeline')`；导入失败时恢复 `fx` 公式栏为当前保留看板的 `READY` 状态，并监听 `window` `blur` 事件清零 `dragDepth` 防拖拽蒙层卡死。
+
+### 9.2 口径微调与脱敏 AI 摘要引擎（`src/core/types.ts` & `src/core/ai-client.ts`）
+- 增量扩展 `ProfileOverrides`、`SanitizedBusinessDigest`、`AiEndpointConfig`、`InsightItem`、`ExportedChartImage` 与 `WorkbookExportPayload`（100% 兼容 M0~M2）。
+- `buildDashboardFromTable(table, overrides?)` 支持指定主/次指标与主/次分类维度（无效 key 自动安全回退至推荐列），完整重算 KPI、Act 2/3 图表、异动检测与 `SwarmEvent[]`，并在 `DashboardSpec.resolvedMapping` 回写生效口径。
+- `buildSanitizedDigest(table, dashboard)` 严守隐私红线：绝不访问 `table.rows`，不透传自由文本列 `min`/`max` 或备注字符串，仅输出表结构统计、KPI、各图前 5 聚合桶与纯数值异动偏离。
+- `buildLocalDeterministicInsights(dashboard)` 零 API Key 确定性生成 3 条中文结构化洞察（核心盘面总览、头部结构集中度、异动风险与复核建议）。
+- `streamBusinessInsights()` 使用原生 `fetch` 对接 OpenAI 兼容 `/chat/completions`，兼容 SSE 流式分片与普通 JSON 响应，支持 `AbortSignal` 中止并对本地 Ollama 提供 `OLLAMA_ORIGINS="*"` 中文排障提示。
+
+### 9.3 多形态离线交付引擎（`src/engines/charts.ts`、`src/core/xlsx-io.ts`、`src/core/html-snapshot.ts`、`src/engines/png-exporter.ts`）
+- **离屏 2x 导图**：`exportAllChartsOffscreen()` 在临时隐藏 `760×420` 容器中以 `animate: false` 导出 2x PNG（不受非活跃页签或手机窄屏影响），导出后立即 `dispose()` 并移除 DOM。
+- **三页式真公式 `.xlsx`（懒加载 ExcelJS）**：`exportWorkbookToXlsx()` 动态 `await import('exceljs')` 生成：
+  - `01_清洗后明细`：冻结首行、自动筛选、列类型 `numFmt`、斑马纹/清洗绿/异动橙高亮、自适应列宽及 `=+-@` 前缀防公式注入转义；
+  - `02_智能汇总分析`：跨表引用公式 KPI（含确定性 `result` 缓存）+ 按主维度 Top 30 分类汇总表（真实 `SUMIF`、`COUNTIF`、占比与底部 `SUM` 总计行，条件内转义双引号）；
+  - `03_可视化看板`：标题、规模、导出时间、经营洞察（AI 优先、未配置回退本地确定性洞察）及 2 列排版 2x 高清图表图片。
+- **单文件离线 HTML & 原生 Canvas 2D 长图 PNG**：`buildOfflineHtmlSnapshot()` 生成零外链、严格 `escapeHtml` 防 XSS 的离线单文件 HTML 报告（含 Base64 图表与前 200 行明细）；`exportDashboardToLongPng()` 使用原生 Canvas 2D 零依赖合成 2x Retina 长图 PNG `Blob`。
+
+
 

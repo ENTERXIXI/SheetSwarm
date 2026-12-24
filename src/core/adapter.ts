@@ -820,6 +820,7 @@ function inferColumnType(samples: unknown[], headerLabel: string): ColumnType {
 
   let percentHits = 0;
   let explicitPercentSign = 0;
+  let implicitRatioHits = 0;
   let currencyHits = 0;
   let explicitCurrencyMarker = 0;
   let dateHits = 0;
@@ -828,11 +829,17 @@ function inferColumnType(samples: unknown[], headerLabel: string): ColumnType {
 
   for (const raw of nonEmpty) {
     const pct = parsePercentCandidate(raw);
+    const num = parseNumberCandidate(raw);
+
     if (pct !== null) {
       percentHits++;
       if (pct.hasPercentSign) {
         explicitPercentSign++;
+      } else if (Math.abs(pct.value) <= 2) {
+        implicitRatioHits++;
       }
+    } else if (num !== null && Math.abs(num.value) <= 2) {
+      implicitRatioHits++;
     }
 
     const cur = parseCurrencyCandidate(raw);
@@ -847,7 +854,7 @@ function inferColumnType(samples: unknown[], headerLabel: string): ColumnType {
       dateHits++;
     }
 
-    if (parseNumberCandidate(raw) !== null) {
+    if (num !== null) {
       numberHits++;
     }
 
@@ -862,12 +869,16 @@ function inferColumnType(samples: unknown[], headerLabel: string): ColumnType {
   const total = nonEmpty.length;
   const threshold = 0.7;
 
-  // 1. Percent: explicit % signs, or percent header with decimal numbers
-  if (
-    percentHits / total >= threshold &&
-    (explicitPercentSign / total >= 0.3 ||
-      (PERCENT_HEADER_RE.test(headerLabel) && explicitCurrencyMarker === 0))
-  ) {
+  // 1. Percent: explicit % signs, or percent header with >= 80% plain numeric samples satisfying |v| <= 2
+  const hasExplicitPercent =
+    percentHits / total >= threshold && explicitPercentSign / total >= 0.3;
+  const hasImplicitDecimalPercent =
+    PERCENT_HEADER_RE.test(headerLabel) &&
+    explicitCurrencyMarker === 0 &&
+    (explicitPercentSign + numberHits) / total >= threshold &&
+    (explicitPercentSign + implicitRatioHits) / total >= 0.8;
+
+  if (hasExplicitPercent || hasImplicitDecimalPercent) {
     return 'percent';
   }
 

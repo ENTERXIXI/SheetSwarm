@@ -37,6 +37,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type {
   BarChartDataset,
   ChartSpec,
+  ExportedChartImage,
   HeatmapChartDataset,
   LineChartDataset,
   PieChartDataset,
@@ -947,3 +948,85 @@ export class ChartManager {
     });
   }
 }
+
+/**
+ * Render all dashboard charts offscreen in a fixed 760×420 container (immune to inactive
+ * `display: none` tabs or narrow mobile viewports), export 2x PNG Data URLs with animation
+ * disabled, and immediately dispose instances & remove temporary DOM nodes.
+ */
+export function exportAllChartsOffscreen(
+  specs: ChartSpec[],
+  width = 760,
+  height = 420,
+  pixelRatio = 2,
+): ExportedChartImage[] {
+  if (typeof document === 'undefined' || !document.body) {
+    return [];
+  }
+
+  const host = document.createElement('div');
+  host.style.position = 'fixed';
+  host.style.left = '-99999px';
+  host.style.top = '0';
+  host.style.width = `${width}px`;
+  host.style.height = `${height}px`;
+  host.style.opacity = '0';
+  host.style.pointerEvents = 'none';
+  host.style.zIndex = '-1';
+  host.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(host);
+
+  const exported: ExportedChartImage[] = [];
+
+  try {
+    for (const spec of specs) {
+      if (!spec.dataset) {
+        continue;
+      }
+      const option = buildChartOption(spec, false, false);
+      if (!option) {
+        continue;
+      }
+
+      const box = document.createElement('div');
+      box.style.width = `${width}px`;
+      box.style.height = `${height}px`;
+      host.appendChild(box);
+
+      let instance: ECharts | null = null;
+      try {
+        instance = init(box, undefined, {
+          renderer: 'canvas',
+          width,
+          height,
+        });
+        instance.setOption(option, { notMerge: true });
+        const dataUrl = instance.getDataURL({
+          type: 'png',
+          pixelRatio,
+          backgroundColor: '#ffffff',
+        });
+        if (dataUrl) {
+          exported.push({
+            id: spec.id,
+            title: spec.title,
+            subtitle: spec.subtitle,
+            kind: spec.kind,
+            act: spec.act ?? 2,
+            dataUrl,
+          });
+        }
+      } finally {
+        if (instance) {
+          instance.dispose();
+        }
+        box.remove();
+      }
+    }
+  } finally {
+    host.remove();
+  }
+
+  return exported;
+}
+

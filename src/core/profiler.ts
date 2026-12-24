@@ -17,6 +17,7 @@ import type {
   LineChartDataset,
   MetricSummary,
   PieChartDataset,
+  ProfileOverrides,
   SankeyChartDataset,
   SankeyLink,
   SankeyNode,
@@ -40,6 +41,11 @@ const PALETTE = [
 const ID_HEADER_RE =
   /(^id$|_id$|编号|单号|流水号|订单号|交易单号|商户单号|序号|工号|手机号|电话|邮编|账号|卡号|身份证|code|sku|uuid|serial|phone|tel|^no\.?$)/i;
 
+const NOTE_HEADER_RE =
+  /(备注|说明|附言|摘要|描述|留言|详情|note|remark|comment|memo|description|desc)/i;
+
+const SCALE_FACTOR = 10000;
+
 function round2(n: number): number {
   if (!Number.isFinite(n)) {
     return 0;
@@ -47,15 +53,36 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-function toCents(n: number): number {
+function round4(n: number): number {
   if (!Number.isFinite(n)) {
     return 0;
   }
-  return Math.round(n * 100);
+  return Math.round((n + Number.EPSILON) * SCALE_FACTOR) / SCALE_FACTOR;
 }
 
-function fromCents(cents: number): number {
-  return cents / 100;
+function toScaledInt(n: number): number {
+  if (!Number.isFinite(n)) {
+    return 0;
+  }
+  return Math.round(n * SCALE_FACTOR);
+}
+
+function fromScaledInt(scaled: number): number {
+  return scaled / SCALE_FACTOR;
+}
+
+function scaledIntToChartValue(scaled: number, isPercent: boolean): number {
+  if (!Number.isFinite(scaled)) {
+    return 0;
+  }
+  return isPercent ? round2(fromScaledInt(scaled) * 100) : round4(fromScaledInt(scaled));
+}
+
+function scaleChartMetric(value: number, col: ColumnMeta | undefined): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return col?.type === 'percent' ? round2(value * 100) : round4(value);
 }
 
 function asNumber(v: CellValue | undefined): number {
@@ -105,12 +132,17 @@ function formatMetricValue(value: number, col: ColumnMeta | undefined): string {
   if (col.type === 'percent') {
     return `${round2(safe * 100).toFixed(1)}%`;
   }
-  return Number.isInteger(safe)
-    ? safe.toLocaleString('en-US')
-    : round2(safe).toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
+  if (Number.isInteger(safe)) {
+    return safe.toLocaleString('en-US');
+  }
+  const abs = Math.abs(safe);
+  if (abs > 0 && abs < 1) {
+    return String(round4(safe));
+  }
+  return round2(safe).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 }
 
 function isSequentialIdColumn(
@@ -166,16 +198,27 @@ export function profileColumns(table: DataTable): ColumnProfile[] {
     if (isNumericType && numericVals.length > 0) {
       let minV = numericVals[0];
       let maxV = numericVals[0];
-      let sumV = 0;
+      let sumScaled = 0;
+      let sumFloat = 0;
+      let overflowScaled = false;
       for (const v of numericVals) {
         if (v < minV) minV = v;
         if (v > maxV) maxV = v;
-        sumV += v;
+        sumFloat += v;
+        if (!overflowScaled) {
+          const s = toScaledInt(v);
+          if (Math.abs(sumScaled) + Math.abs(s) > Number.MAX_SAFE_INTEGER / 2) {
+            overflowScaled = true;
+          } else {
+            sumScaled += s;
+          }
+        }
       }
-      min = round2(minV);
-      max = round2(maxV);
-      sum = round2(sumV);
-      mean = round2(sumV / numericVals.length);
+      const exactSum = overflowScaled ? round4(sumFloat) : round4(fromScaledInt(sumScaled));
+      min = round4(minV);
+      max = round4(maxV);
+      sum = exactSum;
+      mean = round4(exactSum / numericVals.length);
     } else if (nonNull.length > 0) {
       const strs = nonNull.map((v) => String(v)).sort();
       min = strs[0];
@@ -187,7 +230,8 @@ export function profileColumns(table: DataTable): ColumnProfile[] {
     const isDimension =
       !isMetric &&
       (col.type === 'string' || col.type === 'date' || col.type === 'boolean') &&
-      !ID_HEADER_RE.test(col.label.trim());
+      !ID_HEADER_RE.test(col.label.trim()) &&
+      !NOTE_HEADER_RE.test(col.label.trim());
 
     return {
       key: col.key,
@@ -248,14 +292,18 @@ function aggregateByKey(
   keyFn: (row: Record<string, CellValue>) => string,
   metricKey: string | null,
   useAbs = false,
+  isPercent = false,
 ): Array<[string, number]> {
   const map = new Map<string, number>();
   for (const r of rows) {
     const k = keyFn(r);
     const v = getRowMetricMagnitude(r, metricKey, useAbs);
-    map.set(k, (map.get(k) ?? 0) + toCents(v));
+    map.set(k, (map.get(k) ?? 0) + toScaledInt(v));
   }
-  return Array.from(map.entries()).map(([k, cents]) => [k, round2(fromCents(cents))]);
+  return Array.from(map.entries()).map(([k, scaled]) => [
+    k,
+    scaledIntToChartValue(scaled, isPercent),
+  ]);
 }
 
 function bucketTopCategories(
@@ -267,11 +315,11 @@ function bucketTopCategories(
     return sorted;
   }
   const top = sorted.slice(0, maxBuckets - 1);
-  const restCents = sorted
+  const restScaled = sorted
     .slice(maxBuckets - 1)
-    .reduce((acc, [, v]) => acc + toCents(v), 0);
-  if (restCents > 0) {
-    top.push(['其他', round2(fromCents(restCents))]);
+    .reduce((acc, [, v]) => acc + toScaledInt(v), 0);
+  if (restScaled > 0) {
+    top.push(['其他', round4(fromScaledInt(restScaled))]);
   }
   return top;
 }
@@ -329,6 +377,7 @@ function buildMetrics(
   const pSum = pProf?.sum ?? 0;
   const pMean = pProf?.mean ?? 0;
   const pMax = typeof pProf?.max === 'number' ? pProf.max : 0;
+  const pMaxDisplayVal = primaryMetric.type === 'percent' ? round2(pMax * 100) : pMax;
 
   const metrics: MetricSummary[] = [
     {
@@ -370,7 +419,7 @@ function buildMetrics(
       metrics.push({
         id: 'auto-metric-primary-max',
         label: `单条峰值${primaryMetric.label}`,
-        value: pMax,
+        value: pMaxDisplayVal,
         formattedValue: formatMetricValue(pMax, primaryMetric),
         formula: `=MAX(${pLetter}2:${pLetter}${endRow})`,
         deltaPercent: 0,
@@ -408,7 +457,7 @@ function buildMetrics(
       metrics.push({
         id: 'auto-metric-primary-max',
         label: `单条峰值${primaryMetric.label}`,
-        value: pMax,
+        value: pMaxDisplayVal,
         formattedValue: formatMetricValue(pMax, primaryMetric),
         formula: `=MAX(${pLetter}2:${pLetter}${endRow})`,
         deltaPercent: 0,
@@ -418,7 +467,7 @@ function buildMetrics(
     metrics.push({
       id: 'auto-metric-primary-max',
       label: `单条峰值${primaryMetric.label}`,
-      value: pMax,
+      value: pMaxDisplayVal,
       formattedValue: formatMetricValue(pMax, primaryMetric),
       formula: `=MAX(${pLetter}2:${pLetter}${endRow})`,
       deltaPercent: 0,
@@ -440,27 +489,27 @@ function buildSafeSankey(
   layers: Array<{ label: string; getValue: (row: Record<string, CellValue>) => string }>,
   metricKey: string | null,
   unit: string,
+  isPercent = false,
 ): SankeyChartDataset {
   const effectiveLayers = layers.slice(0, 3);
   if (effectiveLayers.length < 2) {
     return { kind: 'sankey', nodes: [], links: [], unit };
   }
 
-  // Filter rows to positive magnitudes (use abs when metric is predominantly negative)
+  // Use absolute magnitude whenever any negative values exist (prevents silently dropping outflow rows in mixed-sign ledgers)
   const rawVals = rows.map((r) => (metricKey ? asNumber(r[metricKey]) : 1));
-  const positiveCount = rawVals.filter((v) => v > 0).length;
-  const useAbs = positiveCount === 0 && rawVals.some((v) => v < 0);
+  const useAbs = rawVals.some((v) => v < 0);
 
-  const flowRows: Array<{ labels: string[]; cents: number }> = [];
+  const flowRows: Array<{ labels: string[]; scaled: number }> = [];
   for (let i = 0; i < rows.length; i++) {
     const val = useAbs ? Math.abs(rawVals[i]) : rawVals[i];
-    const cents = toCents(val);
-    if (cents <= 0) {
+    const scaled = toScaledInt(val);
+    if (scaled <= 0) {
       continue;
     }
     flowRows.push({
       labels: effectiveLayers.map((l) => l.getValue(rows[i])),
-      cents,
+      scaled,
     });
   }
 
@@ -473,7 +522,7 @@ function buildSafeSankey(
     const totals = new Map<string, number>();
     for (const item of flowRows) {
       const name = item.labels[layerIdx];
-      totals.set(name, (totals.get(name) ?? 0) + item.cents);
+      totals.set(name, (totals.get(name) ?? 0) + item.scaled);
     }
     const sorted = Array.from(totals.entries()).sort((a, b) => b[1] - a[1]);
     if (sorted.length <= 8) {
@@ -483,7 +532,7 @@ function buildSafeSankey(
   });
 
   const bucketedRows = flowRows.map((item) => ({
-    cents: item.cents,
+    scaled: item.scaled,
     labels: item.labels.map((name, layerIdx) =>
       allowedPerLayer[layerIdx].has(name) ? name : '其他',
     ),
@@ -530,7 +579,7 @@ function buildSafeSankey(
     }
     for (let d = 0; d < resolved.length - 1; d++) {
       const key = `${resolved[d]}\u0000${resolved[d + 1]}`;
-      edgeMaps[d].set(key, (edgeMaps[d].get(key) ?? 0) + item.cents);
+      edgeMaps[d].set(key, (edgeMaps[d].get(key) ?? 0) + item.scaled);
     }
   }
 
@@ -548,13 +597,13 @@ function buildSafeSankey(
 
   const links: SankeyLink[] = [];
   for (const edgeMap of edgeMaps) {
-    for (const [key, cents] of edgeMap.entries()) {
-      if (cents <= 0) continue;
+    for (const [key, scaled] of edgeMap.entries()) {
+      if (scaled <= 0) continue;
       const [source, target] = key.split('\u0000');
       links.push({
         source,
         target,
-        value: round2(fromCents(cents)),
+        value: scaledIntToChartValue(scaled, isPercent),
       });
     }
   }
@@ -573,15 +622,16 @@ function buildSafeTreemap(
   childFn: (row: Record<string, CellValue>) => string,
   metricKey: string | null,
   unit: string,
+  isPercent = false,
 ): TreemapChartDataset {
   const rawVals = rows.map((r) => (metricKey ? asNumber(r[metricKey]) : 1));
-  const useAbs = rawVals.every((v) => v <= 0) && rawVals.some((v) => v < 0);
+  const useAbs = rawVals.some((v) => v < 0);
 
   const tree = new Map<string, Map<string, number>>();
   for (let i = 0; i < rows.length; i++) {
     const v = useAbs ? Math.abs(rawVals[i]) : rawVals[i];
-    const cents = toCents(v);
-    if (cents <= 0) continue;
+    const scaled = toScaledInt(v);
+    if (scaled <= 0) continue;
     const p = parentFn(rows[i]);
     const c = childFn(rows[i]);
     let childMap = tree.get(p);
@@ -589,22 +639,22 @@ function buildSafeTreemap(
       childMap = new Map<string, number>();
       tree.set(p, childMap);
     }
-    childMap.set(c, (childMap.get(c) ?? 0) + cents);
+    childMap.set(c, (childMap.get(c) ?? 0) + scaled);
   }
 
   const nodes: TreemapNode[] = [];
   for (const [parentName, childMap] of tree.entries()) {
     const children: TreemapNode[] = [];
-    let parentCents = 0;
-    for (const [childName, cents] of childMap.entries()) {
-      parentCents += cents;
-      children.push({ name: childName, value: round2(fromCents(cents)) });
+    let parentScaled = 0;
+    for (const [childName, scaled] of childMap.entries()) {
+      parentScaled += scaled;
+      children.push({ name: childName, value: scaledIntToChartValue(scaled, isPercent) });
     }
     children.sort((a, b) => b.value - a.value);
     const trimmedChildren = children.slice(0, 12);
     nodes.push({
       name: parentName,
-      value: round2(fromCents(parentCents)),
+      value: scaledIntToChartValue(parentScaled, isPercent),
       children: trimmedChildren,
     });
   }
@@ -875,11 +925,21 @@ function buildSwarmEvents(
 /**
  * Deterministically profile any cleaned DataTable and synthesize a complete DashboardSpec
  * (KPIs, Act 2 & Act 3 BI charts, 2-column graceful fallback, anomalies, and 3-act SwarmEvents).
+ * Optional `overrides` lets users steer primary/secondary metrics & dimensions with safe fallback.
  */
-export function buildDashboardFromTable(table: DataTable): DashboardSpec {
+export function buildDashboardFromTable(
+  table: DataTable,
+  overrides?: ProfileOverrides,
+): DashboardSpec {
   const profiles = profileColumns(table);
   const colByKey = new Map(table.columns.map((c) => [c.key, c]));
   const profileByKey = new Map(profiles.map((p) => [p.key, p]));
+
+  const isNumericCol = (col: ColumnMeta | undefined): col is ColumnMeta =>
+    Boolean(
+      col &&
+        (col.type === 'currency' || col.type === 'number' || col.type === 'percent'),
+    );
 
   // 1. Rank metric columns (currency > number > percent, avoiding ID/sequence columns)
   const metricProfiles = profiles.filter((p) => p.isMetric);
@@ -898,10 +958,43 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     return (colByKey.get(a.key)?.originalIndex ?? 0) - (colByKey.get(b.key)?.originalIndex ?? 0);
   });
 
-  const primaryMetric = sortedMetrics[0] ? colByKey.get(sortedMetrics[0].key) : undefined;
-  const secondaryMetric = sortedMetrics[1] ? colByKey.get(sortedMetrics[1].key) : undefined;
-  const thirdMetric = sortedMetrics[2] ? colByKey.get(sortedMetrics[2].key) : undefined;
-  const percentMetric = table.columns.find((c) => c.type === 'percent');
+  const autoPrimaryMetric = sortedMetrics[0]
+    ? colByKey.get(sortedMetrics[0].key)
+    : undefined;
+  const overridePrimaryMetric = overrides?.primaryMetricKey
+    ? colByKey.get(overrides.primaryMetricKey)
+    : undefined;
+  const primaryMetric = isNumericCol(overridePrimaryMetric)
+    ? overridePrimaryMetric
+    : autoPrimaryMetric;
+
+  let secondaryMetric: ColumnMeta | undefined;
+  if (overrides?.secondaryMetricKey === null) {
+    secondaryMetric = undefined;
+  } else if (typeof overrides?.secondaryMetricKey === 'string') {
+    const cand = colByKey.get(overrides.secondaryMetricKey);
+    if (isNumericCol(cand) && cand.key !== primaryMetric?.key) {
+      secondaryMetric = cand;
+    } else {
+      const autoSec = sortedMetrics.find((m) => m.key !== primaryMetric?.key);
+      secondaryMetric = autoSec ? colByKey.get(autoSec.key) : undefined;
+    }
+  } else {
+    const autoSec = sortedMetrics.find((m) => m.key !== primaryMetric?.key);
+    secondaryMetric = autoSec ? colByKey.get(autoSec.key) : undefined;
+  }
+
+  const thirdMetricProfile = sortedMetrics.find(
+    (m) => m.key !== primaryMetric?.key && m.key !== secondaryMetric?.key,
+  );
+  const thirdMetric = thirdMetricProfile
+    ? colByKey.get(thirdMetricProfile.key)
+    : undefined;
+
+  const percentMetric =
+    primaryMetric?.type === 'percent'
+      ? primaryMetric
+      : table.columns.find((c) => c.type === 'percent');
 
   // 2. Identify date dimension & categorical dimensions (prefer uniqueCount 2..30)
   const dateCol =
@@ -935,15 +1028,45 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
             (c.type === 'string' || c.type === 'boolean'),
         );
 
-  const primaryDim = catDims[0] ?? dateCol ?? table.columns[0];
+  const overridePrimaryDim = overrides?.primaryDimensionKey
+    ? colByKey.get(overrides.primaryDimensionKey)
+    : undefined;
+  const primaryDim =
+    overridePrimaryDim && overridePrimaryDim.key !== primaryMetric?.key
+      ? overridePrimaryDim
+      : catDims[0] ?? dateCol ?? table.columns[0];
+
+  let resolvedSecondaryDim: ColumnMeta | undefined;
+  if (overrides?.secondaryDimensionKey === null) {
+    resolvedSecondaryDim = undefined;
+  } else if (typeof overrides?.secondaryDimensionKey === 'string') {
+    const cand = colByKey.get(overrides.secondaryDimensionKey);
+    if (cand && cand.key !== primaryDim?.key && cand.key !== primaryMetric?.key) {
+      resolvedSecondaryDim = cand;
+    } else {
+      resolvedSecondaryDim =
+        catDims.find((c) => c.key !== primaryDim?.key) ??
+        (dateCol && dateCol.key !== primaryDim?.key ? dateCol : undefined);
+    }
+  } else {
+    resolvedSecondaryDim =
+      catDims.find((c) => c.key !== primaryDim?.key) ??
+      (dateCol && dateCol.key !== primaryDim?.key ? dateCol : undefined);
+  }
+
   const metricKey = primaryMetric?.key ?? null;
+  const primaryIsPercent = primaryMetric?.type === 'percent';
   const metricUnit = unitForColumn(primaryMetric);
   const metricLabel = primaryMetric?.label ?? '记录数';
 
-  // Determine if values are predominantly negative (e.g. outflow ledger with -¥ values)
+  // Detect sign distribution: all-negative outflow ledgers & mixed-sign bidirectional ledgers
   const rawPrimaryVals = table.rows.map((r) => (metricKey ? asNumber(r[metricKey]) : 1));
-  const useAbsForShare =
-    rawPrimaryVals.every((v) => v <= 0) && rawPrimaryVals.some((v) => v < 0);
+  const hasPositive = rawPrimaryVals.some((v) => v > 0);
+  const hasNegative = rawPrimaryVals.some((v) => v < 0);
+  const isMixedSignMetric = hasPositive && hasNegative;
+  const allNegativeOnly = !hasPositive && hasNegative;
+  const useAbsForAreaCharts = hasNegative;
+  const mixedSignSuffix = isMixedSignMetric ? ' · 含双向正负流水，按绝对规模聚合' : '';
 
   // 3. Determine 2-column graceful degradation mode
   const totalDimCount = catDims.length + (dateCol ? 1 : 0);
@@ -969,16 +1092,31 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         ? getDateBucketFn(table.rows, dimCol)
         : (r: Record<string, CellValue>) => asLabel(r[dimCol.key]);
 
-    const aggAll = aggregateByKey(table.rows, dimFn, metricKey, useAbsForShare);
-    const positiveAgg = aggAll.filter(([, v]) => v > 0);
+    const aggShare = aggregateByKey(
+      table.rows,
+      dimFn,
+      metricKey,
+      useAbsForAreaCharts,
+      primaryIsPercent,
+    );
+    const aggBar = aggregateByKey(
+      table.rows,
+      dimFn,
+      metricKey,
+      allNegativeOnly,
+      primaryIsPercent,
+    );
+
+    const positiveAgg = aggShare.filter(([, v]) => v > 0);
     const pieEntries = bucketTopCategories(
       positiveAgg.length > 0
         ? positiveAgg
-        : aggAll.map(([k, v]) => [k, Math.abs(v) || 1]),
+        : aggShare.map(([k, v]) => [k, Math.abs(v) || 1]),
       8,
     );
     const pieTotal = pieEntries.reduce((s, [, v]) => s + v, 0);
-    const top1Share = pieTotal > 0 && pieEntries.length > 0 ? (pieEntries[0][1] / pieTotal) * 100 : 0;
+    const top1Share =
+      pieTotal > 0 && pieEntries.length > 0 ? (pieEntries[0][1] / pieTotal) * 100 : 0;
 
     const donutDataset: PieChartDataset = {
       kind: 'pie',
@@ -988,15 +1126,15 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       centerValue: `${round2(top1Share).toFixed(1)}%`,
       slices: pieEntries.map(([name, value], idx) => ({
         name,
-        value: round2(value),
+        value,
         color: PALETTE[idx % PALETTE.length],
       })),
     };
 
     const barEntries =
       dimCol.type === 'date'
-        ? [...aggAll].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 16)
-        : bucketTopCategories(aggAll, 12);
+        ? [...aggBar].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 16)
+        : bucketTopCategories(aggBar, 12);
 
     const distBarDataset: BarChartDataset = {
       kind: 'bar',
@@ -1005,13 +1143,13 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       series: [
         {
           name: metricLabel,
-          values: barEntries.map(([, v]) => round2(v)),
+          values: barEntries.map(([, v]) => v),
           color: '#2563eb',
         },
       ],
     };
 
-    const topRankEntries = [...aggAll]
+    const topRankEntries = [...aggBar]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 8);
 
@@ -1023,7 +1161,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       series: [
         {
           name: metricLabel,
-          values: topRankEntries.map(([, v]) => round2(v)),
+          values: topRankEntries.map(([, v]) => v),
           color: '#2563eb',
         },
       ],
@@ -1035,7 +1173,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         act: 2,
         kind: 'pie',
         title: `${dimCol.label}占比结构环图`,
-        subtitle: `极简模式自适应收敛 · 按${metricLabel}占比`,
+        subtitle: `极简模式自适应收敛 · 按${metricLabel}占比${mixedSignSuffix}`,
         dimensionKey: dimCol.key,
         metricKeys: metricKey ? [metricKey] : [],
         dataset: donutDataset,
@@ -1045,7 +1183,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         act: 2,
         kind: 'bar',
         title: `${dimCol.label} × ${metricLabel} 分布柱图`,
-        subtitle: `共 ${aggAll.length} 项确定性汇总`,
+        subtitle: `共 ${aggBar.length} 项确定性汇总`,
         dimensionKey: dimCol.key,
         metricKeys: metricKey ? [metricKey] : [],
         dataset: distBarDataset,
@@ -1063,9 +1201,11 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     );
   } else {
     // Standard Multi-Dimensional BI Dashboard (Act 2: 4 charts, Act 3: 4 charts)
-    const dim0 = catDims[0] ?? dateCol ?? table.columns[0];
-    const dim1 = catDims[1] ?? (dateCol && dateCol.key !== dim0.key ? dateCol : undefined);
-    const dim2 = catDims[2];
+    const dim0 = primaryDim;
+    const dim1 = resolvedSecondaryDim;
+    const dim2 = catDims.find(
+      (c) => c.key !== dim0.key && c.key !== dim1?.key,
+    );
 
     const dateFn = dateCol ? getDateBucketFn(table.rows, dateCol) : null;
     const dim0Fn =
@@ -1081,7 +1221,13 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     // --- Act 2 Chart 1: Trend Line (Date axis preferred, else dim0) ---
     const lineAxisCol = dateCol ?? dim0;
     const lineAxisFn = dateFn ?? dim0Fn;
-    const lineAggPrimary = aggregateByKey(table.rows, lineAxisFn, metricKey, false);
+    const lineAggPrimary = aggregateByKey(
+      table.rows,
+      lineAxisFn,
+      metricKey,
+      false,
+      primaryIsPercent,
+    );
     const orderedLineCats =
       dateCol !== undefined
         ? [...lineAggPrimary].sort((a, b) => a[0].localeCompare(b[0])).slice(-24)
@@ -1091,7 +1237,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     const lineSeries: LineChartDataset['series'] = [
       {
         name: metricLabel,
-        values: orderedLineCats.map(([, v]) => round2(v)),
+        values: orderedLineCats.map(([, v]) => v),
         color: '#2563eb',
         area: true,
         smooth: true,
@@ -1100,15 +1246,21 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
 
     if (
       secondaryMetric &&
-      secondaryMetric.type === primaryMetric?.type &&
-      secondaryMetric.type !== 'percent'
+      secondaryMetric.type === primaryMetric?.type
     ) {
+      const secIsPercent = secondaryMetric.type === 'percent';
       const secMap = new Map(
-        aggregateByKey(table.rows, lineAxisFn, secondaryMetric.key, false),
+        aggregateByKey(
+          table.rows,
+          lineAxisFn,
+          secondaryMetric.key,
+          false,
+          secIsPercent,
+        ),
       );
       lineSeries.push({
         name: secondaryMetric.label,
-        values: lineCatNames.map((c) => round2(secMap.get(c) ?? 0)),
+        values: lineCatNames.map((c) => secMap.get(c) ?? 0),
         color: '#10b981',
         area: true,
         smooth: true,
@@ -1160,9 +1312,9 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
           points.push({
             name: nameParts.join(' · ') || `记录 #${idx + 1}`,
             group,
-            x: round2(x),
-            y: round2(y),
-            size: round2(size),
+            x: scaleChartMetric(x, xCol),
+            y: scaleChartMetric(y, yCol),
+            size: scaleChartMetric(size, sizeCol),
           });
         });
       } else {
@@ -1188,12 +1340,19 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
           grouped.set(key, cur);
         }
         for (const [name, g] of Array.from(grouped.entries()).slice(0, 80)) {
+          const rawX = xCol.type === 'percent' ? g.xSum / g.count : g.xSum;
+          const rawY =
+            yCol.type === 'percent'
+              ? g.ySum / g.count
+              : yCol.key === sizeCol.key
+                ? g.ySum
+                : g.ySum / g.count;
           points.push({
             name,
             group: g.group,
-            x: round2(xCol.type === 'percent' ? g.xSum / g.count : g.xSum),
-            y: round2(yCol.type === 'percent' ? g.ySum / g.count : yCol.key === sizeCol.key ? g.ySum : g.ySum / g.count),
-            size: round2(g.sizeSum || 1),
+            x: scaleChartMetric(rawX, xCol),
+            y: scaleChartMetric(rawY, yCol),
+            size: scaleChartMetric(g.sizeSum || 1, sizeCol),
           });
         }
       }
@@ -1222,7 +1381,13 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       const barCol = dim1 && dim1.key !== lineAxisCol.key ? dim1 : dim0;
       const barFn = barCol.key === dim1?.key && dim1Fn ? dim1Fn : dim0Fn;
       const barAgg = bucketTopCategories(
-        aggregateByKey(table.rows, barFn, metricKey, useAbsForShare),
+        aggregateByKey(
+          table.rows,
+          barFn,
+          metricKey,
+          allNegativeOnly,
+          primaryIsPercent,
+        ),
         10,
       );
       const act2DistBar: BarChartDataset = {
@@ -1232,7 +1397,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         series: [
           {
             name: metricLabel,
-            values: barAgg.map(([, v]) => round2(v)),
+            values: barAgg.map(([, v]) => v),
             color: '#0ea5e9',
           },
         ],
@@ -1250,26 +1415,44 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     }
 
     // --- Act 2 Chart 3: Stacked Bar (X = date or dim0, Stack = dim0 or dim1) ---
-    const stackXCol = dateCol ?? dim0;
-    const stackXFn = dateFn ?? dim0Fn;
+    const stackXCol = dateCol && dateCol.key !== dim0.key ? dateCol : dim0;
+    const stackXFn = stackXCol.key === dateCol?.key && dateFn ? dateFn : dim0Fn;
     const stackSeriesCol =
-      dateCol && dim0.key !== dateCol.key ? dim0 : dim1 ?? dim0;
+      stackXCol.key === dateCol?.key ? dim0 : dim1 ?? dim0;
     const stackSeriesFn =
       stackSeriesCol.key === dim0.key ? dim0Fn : dim1Fn ?? dim0Fn;
 
     const stackXOrdered =
       stackXCol.type === 'date'
-        ? aggregateByKey(table.rows, stackXFn, metricKey, useAbsForShare)
+        ? aggregateByKey(
+            table.rows,
+            stackXFn,
+            metricKey,
+            allNegativeOnly,
+            primaryIsPercent,
+          )
             .sort((a, b) => a[0].localeCompare(b[0]))
             .slice(-16)
             .map(([k]) => k)
         : bucketTopCategories(
-            aggregateByKey(table.rows, stackXFn, metricKey, useAbsForShare),
+            aggregateByKey(
+              table.rows,
+              stackXFn,
+              metricKey,
+              allNegativeOnly,
+              primaryIsPercent,
+            ),
             10,
           ).map(([k]) => k);
 
     const stackSeriesNames = bucketTopCategories(
-      aggregateByKey(table.rows, stackSeriesFn, metricKey, useAbsForShare),
+      aggregateByKey(
+        table.rows,
+        stackSeriesFn,
+        metricKey,
+        allNegativeOnly,
+        primaryIsPercent,
+      ),
       6,
     ).map(([k]) => k);
     const allowedSeriesSet = new Set(
@@ -1284,9 +1467,9 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         allowedSeriesSet.has(rawS) || !stackSeriesNames.includes('其他')
           ? rawS
           : '其他';
-      const v = getRowMetricMagnitude(r, metricKey, useAbsForShare);
+      const v = getRowMetricMagnitude(r, metricKey, allNegativeOnly);
       const key = `${xVal}\u0000${sVal}`;
-      stackCellMap.set(key, (stackCellMap.get(key) ?? 0) + toCents(v));
+      stackCellMap.set(key, (stackCellMap.get(key) ?? 0) + toScaledInt(v));
     }
 
     const act2Stacked: BarChartDataset = {
@@ -1299,7 +1482,10 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         stack: 'total',
         color: PALETTE[idx % PALETTE.length],
         values: stackXOrdered.map((xName) =>
-          round2(fromCents(stackCellMap.get(`${xName}\u0000${sName}`) ?? 0)),
+          scaledIntToChartValue(
+            stackCellMap.get(`${xName}\u0000${sName}`) ?? 0,
+            primaryIsPercent,
+          ),
         ),
       })),
     };
@@ -1318,7 +1504,8 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
 
     // --- Act 2 Chart 4: 2-Level Nested Treemap ---
     const treeParentCol = dim0;
-    const treeChildCol = dim1 ?? (dateCol && dateCol.key !== dim0.key ? dateCol : dim0);
+    const treeChildCol =
+      dim1 ?? (dateCol && dateCol.key !== dim0.key ? dateCol : dim0);
     const treeParentFn = dim0Fn;
     const treeChildFn =
       treeChildCol.key === dim1?.key && dim1Fn
@@ -1333,6 +1520,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       treeChildFn,
       metricKey,
       metricUnit,
+      primaryIsPercent,
     );
 
     charts.push({
@@ -1340,7 +1528,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       act: 2,
       kind: 'treemap',
       title: `${treeParentCol.label} → ${treeChildCol.label} 嵌套树图`,
-      subtitle: `面积精准对应 ${metricLabel} 汇总占比`,
+      subtitle: `面积精准对应 ${metricLabel} 汇总占比${mixedSignSuffix}`,
       dimensionKey: treeParentCol.key,
       secondaryDimensionKey: treeChildCol.key,
       metricKeys: metricKey ? [metricKey] : [],
@@ -1365,17 +1553,35 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
 
     const heatXLabels = (
       heatXCol.type === 'date'
-        ? aggregateByKey(table.rows, heatXFn, metricKey, useAbsForShare)
+        ? aggregateByKey(
+            table.rows,
+            heatXFn,
+            metricKey,
+            allNegativeOnly,
+            primaryIsPercent,
+          )
             .sort((a, b) => a[0].localeCompare(b[0]))
             .slice(-8)
         : bucketTopCategories(
-            aggregateByKey(table.rows, heatXFn, metricKey, useAbsForShare),
+            aggregateByKey(
+              table.rows,
+              heatXFn,
+              metricKey,
+              allNegativeOnly,
+              primaryIsPercent,
+            ),
             8,
           )
     ).map(([k]) => k);
 
     const heatYLabels = bucketTopCategories(
-      aggregateByKey(table.rows, heatYFn, metricKey, useAbsForShare),
+      aggregateByKey(
+        table.rows,
+        heatYFn,
+        metricKey,
+        allNegativeOnly,
+        primaryIsPercent,
+      ),
       8,
     ).map(([k]) => k);
 
@@ -1389,9 +1595,9 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       const xi = heatXIdx.get(xl) ?? heatXIdx.get('其他');
       const yi = heatYIdx.get(yl) ?? heatYIdx.get('其他');
       if (xi === undefined || yi === undefined) continue;
-      const v = getRowMetricMagnitude(r, metricKey, useAbsForShare);
+      const v = getRowMetricMagnitude(r, metricKey, allNegativeOnly);
       const k = `${xi}:${yi}`;
-      heatSum.set(k, (heatSum.get(k) ?? 0) + toCents(v));
+      heatSum.set(k, (heatSum.get(k) ?? 0) + toScaledInt(v));
     }
 
     const heatCells: Array<[number, number, number]> = [];
@@ -1399,7 +1605,10 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     let heatMax = -Infinity;
     for (let xi = 0; xi < heatXLabels.length; xi++) {
       for (let yi = 0; yi < heatYLabels.length; yi++) {
-        const val = round2(fromCents(heatSum.get(`${xi}:${yi}`) ?? 0));
+        const val = scaledIntToChartValue(
+          heatSum.get(`${xi}:${yi}`) ?? 0,
+          primaryIsPercent,
+        );
         heatCells.push([xi, yi, val]);
         if (val < heatMin) heatMin = val;
         if (val > heatMax) heatMax = val;
@@ -1429,7 +1638,13 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     });
 
     // --- Act 3 Chart 6: Center Index Donut ---
-    const donutAgg = aggregateByKey(table.rows, dim0Fn, metricKey, useAbsForShare);
+    const donutAgg = aggregateByKey(
+      table.rows,
+      dim0Fn,
+      metricKey,
+      useAbsForAreaCharts,
+      primaryIsPercent,
+    );
     const positiveDonut = donutAgg.filter(([, v]) => v > 0);
     const donutEntries = bucketTopCategories(
       positiveDonut.length > 0
@@ -1458,7 +1673,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
         : `${round2(top1Share).toFixed(1)}%`,
       slices: donutEntries.map(([name, value], idx) => ({
         name,
-        value: round2(value),
+        value,
         color: PALETTE[idx % PALETTE.length],
       })),
     };
@@ -1468,7 +1683,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       act: 3,
       kind: 'pie',
       title: `${dim0.label}占比与核心指数`,
-      subtitle: `中心大字实时锁定关键比率`,
+      subtitle: `中心大字实时锁定关键比率${mixedSignSuffix}`,
       dimensionKey: dim0.key,
       metricKeys: metricKey ? [metricKey] : [],
       dataset: act3Donut,
@@ -1480,14 +1695,14 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       getValue: (r: Record<string, CellValue>) => string;
     }> = [];
 
-    if (catDims.length >= 3 && dim2) {
+    if (dim1 && dim1Fn && dim2) {
       sankeyLayers.push(
         { label: dim0.label, getValue: dim0Fn },
-        { label: dim1!.label, getValue: dim1Fn! },
+        { label: dim1.label, getValue: dim1Fn },
         { label: dim2.label, getValue: (r) => asLabel(r[dim2.key]) },
       );
-    } else if (catDims.length >= 2 && dim1 && dim1Fn) {
-      if (dateCol && dateFn) {
+    } else if (dim1 && dim1Fn) {
+      if (dateCol && dateFn && dateCol.key !== dim0.key && dateCol.key !== dim1.key) {
         sankeyLayers.push(
           { label: dateCol.label, getValue: dateFn },
           { label: dim0.label, getValue: dim0Fn },
@@ -1506,14 +1721,20 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       );
     }
 
-    const act3Sankey = buildSafeSankey(table.rows, sankeyLayers, metricKey, metricUnit);
+    const act3Sankey = buildSafeSankey(
+      table.rows,
+      sankeyLayers,
+      metricKey,
+      metricUnit,
+      primaryIsPercent,
+    );
     if (act3Sankey.nodes.length > 0 && act3Sankey.links.length > 0) {
       charts.push({
         id: 'auto-act3-sankey',
         act: 3,
         kind: 'sankey',
         title: `${sankeyLayers.map((l) => l.label).join(' → ')} 流向桑基图`,
-        subtitle: `跨层防环保护 · 边权 100% 守恒`,
+        subtitle: `跨层防环保护 · 边权 100% 守恒${mixedSignSuffix}`,
         dimensionKey: dim0.key,
         secondaryDimensionKey: dim1?.key,
         metricKeys: metricKey ? [metricKey] : [],
@@ -1531,7 +1752,13 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       ? (r: Record<string, CellValue>) => `${dim0Fn(r)}·${dim1Fn!(r)}`
       : dim0Fn;
 
-    const topRankEntries = aggregateByKey(table.rows, rankFn, metricKey, useAbsForShare)
+    const topRankEntries = aggregateByKey(
+      table.rows,
+      rankFn,
+      metricKey,
+      allNegativeOnly,
+      primaryIsPercent,
+    )
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6);
 
@@ -1543,7 +1770,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
       series: [
         {
           name: metricLabel,
-          values: topRankEntries.map(([, v]) => round2(v)),
+          values: topRankEntries.map(([, v]) => v),
           color: '#2563eb',
         },
       ],
@@ -1562,7 +1789,7 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
   }
 
   // 5. Deterministic Anomaly Detection
-  const labelCols = [dimOrFallback(catDims[0], dateCol), catDims[1]].filter(
+  const labelCols = [dimOrFallback(primaryDim, dateCol), resolvedSecondaryDim].filter(
     (c): c is ColumnMeta => Boolean(c),
   );
   const anomalies = detectAnomalies(table, primaryMetric, percentMetric, labelCols);
@@ -1581,6 +1808,12 @@ export function buildDashboardFromTable(table: DataTable): DashboardSpec {
     charts,
     events,
     degradedTwoColumnMode,
+    resolvedMapping: {
+      primaryMetricKey: primaryMetric?.key,
+      secondaryMetricKey: secondaryMetric?.key ?? null,
+      primaryDimensionKey: primaryDim?.key,
+      secondaryDimensionKey: resolvedSecondaryDim?.key ?? null,
+    },
   };
 }
 

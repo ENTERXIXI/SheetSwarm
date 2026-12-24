@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { buildLocalDeterministicInsights } from '../src/core/ai-client';
 import { buildDashboardFromTable } from '../src/core/profiler';
-import { parseXlsxBuffer } from '../src/core/xlsx-io';
+import type { DataTable, ExportedChartImage } from '../src/core/types';
+import { exportWorkbookToXlsx, parseXlsxBuffer } from '../src/core/xlsx-io';
+
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 async function createTestWorkbookBuffer(): Promise<ArrayBuffer> {
   const ExcelJSModule = await import('exceljs');
@@ -123,4 +128,128 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
       /无法解析该 \.xlsx 文件/,
     );
   });
+
+  it('exports a 3-sheet formula-driven .xlsx workbook verified via ExcelJS readback', async () => {
+    const table: DataTable = {
+      sourceName: 'export-check.csv',
+      columns: [
+        { key: 'col_1', label: '渠道', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '销售额', type: 'currency', originalIndex: 1 },
+        { key: 'col_3', label: '备注', type: 'string', originalIndex: 2 },
+      ],
+      rows: [
+        { col_1: '"星耀"直播', col_2: 12000, col_3: '=CMD|\' /C calc\'!A0' },
+        { col_1: '"星耀"直播', col_2: 8000, col_3: '+SUM(1,2)' },
+        { col_1: '天猫旗舰', col_2: 15000, col_3: '正常订单' },
+      ],
+      auditLogs: [
+        {
+          rowIndex: 0,
+          columnKey: 'col_2',
+          rawValue: '¥12,000',
+          cleanedValue: 12000,
+          rule: 'currency_strip',
+        },
+      ],
+    };
+
+    const dashboard = buildDashboardFromTable(table);
+    const insights = buildLocalDeterministicInsights(dashboard);
+    const chartImages: ExportedChartImage[] = [
+      {
+        id: 'chart-donut',
+        title: '渠道占比环图',
+        subtitle: '测试图',
+        kind: 'pie',
+        act: 2,
+        dataUrl: SAMPLE_PNG_DATA_URL,
+      },
+    ];
+
+    const xlsxBytes = await exportWorkbookToXlsx({
+      table,
+      dashboard,
+      chartImages,
+      insights,
+      exportedAt: '2026-12-24 12:00:00',
+    });
+
+    expect(xlsxBytes.byteLength).toBeGreaterThan(2000);
+
+    // Read back with ExcelJS to assert exact structure, formulas, caching, security & images
+    const ExcelJSModule = await import('exceljs');
+    const ExcelJS =
+      (ExcelJSModule as unknown as { default?: typeof ExcelJSModule }).default ??
+      ExcelJSModule;
+    const wb = new ExcelJS.Workbook();
+    const copy = new Uint8Array(xlsxBytes.byteLength);
+    copy.set(xlsxBytes);
+    await wb.xlsx.load(copy.buffer);
+
+    expect(wb.worksheets.map((ws) => ws.name)).toEqual([
+      '01_清洗后明细',
+      '02_智能汇总分析',
+      '03_可视化看板',
+    ]);
+
+    // Sheet 1 assertions: frozen row 1, autoFilter, formula-injection escaping
+    const s1 = wb.getWorksheet('01_清洗后明细')!;
+    expect(s1.views[0]?.state).toBe('frozen');
+    expect((s1.views[0] as { ySplit?: number }).ySplit).toBe(1);
+    expect(s1.autoFilter).toBeDefined();
+    expect(s1.getRow(2).getCell(3).value).toBe("'=CMD|' /C calc'!A0");
+    expect(s1.getRow(3).getCell(3).value).toBe("'+SUM(1,2)");
+    expect(s1.getRow(4).getCell(3).value).toBe('正常订单');
+
+    // Sheet 2 assertions: real cross-sheet SUM, SUMIF (with escaped double quotes), COUNTIF, and cached results
+    const s2 = wb.getWorksheet('02_智能汇总分析')!;
+    const formulas: Array<{ formula: string; result: unknown }> = [];
+    s2.eachRow((row) => {
+      row.eachCell((cell) => {
+        const val = cell.value as { formula?: string; result?: unknown } | null;
+        if (val && typeof val === 'object' && typeof val.formula === 'string') {
+          formulas.push({ formula: val.formula, result: val.result });
+        }
+      });
+    });
+
+    const kpiSum = formulas.find(
+      (f) => f.formula.includes("SUM('01_清洗后明细'!") && f.result === 35000,
+    );
+    expect(kpiSum).toBeDefined();
+
+    const quotedSumIf = formulas.find(
+      (f) =>
+        f.formula.includes('SUMIF(') &&
+        f.formula.includes('"""星耀""直播"') &&
+        f.result === 20000,
+    );
+    expect(quotedSumIf).toBeDefined();
+
+    const countIf = formulas.find(
+      (f) => f.formula.includes('COUNTIF(') && f.result === 2,
+    );
+    expect(countIf).toBeDefined();
+
+    const totalSum = formulas.find(
+      (f) => /^SUM\(C\d+:C\d+\)$/.test(f.formula) && f.result === 35000,
+    );
+    expect(totalSum).toBeDefined();
+
+    // Sheet 3 assertions: embedded image + insight text
+    const s3 = wb.getWorksheet('03_可视化看板')!;
+    expect(s3.getImages().length).toBe(1);
+
+    let s3Text = '';
+    s3.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (typeof cell.value === 'string') {
+          s3Text += cell.value + '\n';
+        }
+      });
+    });
+    expect(s3Text).toContain('核心盘面总览');
+    expect(s3Text).toContain('渠道占比环图');
+  });
 });
+

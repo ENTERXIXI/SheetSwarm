@@ -1,5 +1,14 @@
+import {
+  AI_ENDPOINT_PRESETS,
+  buildLocalDeterministicInsights,
+  buildSanitizedDigest,
+  streamBusinessInsights,
+} from '../core/ai-client';
+import { buildOfflineHtmlSnapshot } from '../core/html-snapshot';
 import { getPresetBundle, listPresetBundles } from '../core/presets';
+import { buildDashboardFromTable } from '../core/profiler';
 import type {
+  AiEndpointConfig,
   ChartSpec,
   CleanAuditEntry,
   ColumnMeta,
@@ -8,11 +17,15 @@ import type {
   DataTable,
   FlagAnomalyEvent,
   IngestResult,
+  InsightItem,
   MetricSummary,
   PresetId,
+  ProfileOverrides,
   SwarmEvent,
+  WorkbookExportPayload,
 } from '../core/types';
-import { ChartManager } from '../engines/charts';
+import { ChartManager, exportAllChartsOffscreen } from '../engines/charts';
+import { exportDashboardToLongPng } from '../engines/png-exporter';
 import {
   SwarmCanvasEngine,
   type SwarmSpeed,
@@ -28,6 +41,8 @@ import {
   renderAnomalyPopover,
   renderBiGrid,
   renderKpiStrip,
+  renderLocalInsightsList,
+  renderMappingDrawerOptions,
   renderSheetTable,
   setCustomPresetOption,
   showIngestBanner,
@@ -41,6 +56,7 @@ type RunMode = 'showcase' | 'instant';
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20MB
 const SUPPORTED_TEXT_EXTS = new Set(['csv', 'tsv', 'txt']);
 const SUPPORTED_XLSX_EXTS = new Set(['xlsx']);
+const AI_STORAGE_KEY = 'sheetswarm.ai.endpoint.v1';
 
 export interface SheetSwarmAppHandle {
   destroy: () => void;
@@ -53,6 +69,67 @@ function escapeAttrValue(val: string): string {
 function getFileExtension(filename: string): string {
   const parts = filename.toLowerCase().split('.');
   return parts.length > 1 ? parts[parts.length - 1] : '';
+}
+
+function sanitizeExportBaseName(sourceName: string): string {
+  const stripped = sourceName.replace(/\.(csv|tsv|txt|xlsx)$/i, '').trim();
+  const safe = stripped.replace(/[\\/:*?"<>|]+/g, '_');
+  return safe || 'SheetSwarm_报告';
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+
+function loadSavedAiConfig(): AiEndpointConfig | null {
+  try {
+    const raw = window.localStorage.getItem(AI_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AiEndpointConfig>;
+    if (typeof parsed.baseUrl === 'string' && typeof parsed.model === 'string') {
+      return {
+        baseUrl: parsed.baseUrl,
+        model: parsed.model,
+        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      };
+    }
+  } catch {
+    // Ignore storage access errors (e.g. private browsing restrictions)
+  }
+  return null;
+}
+
+function saveAiConfig(config: AiEndpointConfig): void {
+  try {
+    window.localStorage.setItem(
+      AI_STORAGE_KEY,
+      JSON.stringify({
+        baseUrl: config.baseUrl,
+        model: config.model,
+        apiKey: config.apiKey ?? '',
+      }),
+    );
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+function clearSavedAiConfig(): void {
+  try {
+    window.localStorage.removeItem(AI_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -89,6 +166,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   let currentTable: DataTable = initialBundle.table;
   let currentDashboard: DashboardSpec = initialBundle.dashboard;
   let currentMetaLabel = '确定性算术校验';
+  let isCustomDataset = false;
+  let currentOverrides: ProfileOverrides | null = null;
+  let currentLocalInsights: InsightItem[] = [];
+  let currentAiSummary = '';
+  let activeAiAbort: AbortController | null = null;
+  let isExporting = false;
 
   let runMode: RunMode = 'showcase';
   let currentAct: DashboardAct = 1;
@@ -421,6 +504,11 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     const refs3 = renderBiGrid(dom.act3Grid, act3Charts);
     chartRefs = new Map([...refs2.entries(), ...refs3.entries()]);
 
+    // Refresh M3 local deterministic insights & mapping drawer options
+    currentLocalInsights = buildLocalDeterministicInsights(dashboard);
+    renderLocalInsightsList(dom.aiLocalList, currentLocalInsights);
+    renderMappingDrawerOptions(dom, table, dashboard, currentOverrides);
+
     dom.fxCellRef.textContent = 'A1';
     dom.fxFormula.textContent = `=SWARM.LOAD("${table.sourceName}")`;
 
@@ -439,8 +527,25 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
   }
 
+  function resetAiSummaryState(): void {
+    if (activeAiAbort) {
+      activeAiAbort.abort();
+      activeAiAbort = null;
+    }
+    currentAiSummary = '';
+    dom.aiStreamOutput.classList.remove('is-error');
+    dom.aiStreamOutput.textContent =
+      '配置下方 OpenAI 兼容接口（或本地 Ollama）后，点击「生成 AI 洞察」即可流式输出中文深度建议。';
+    dom.aiStreamStatus.textContent = '未生成';
+    dom.aiGenerateBtn.disabled = false;
+    dom.aiAbortBtn.disabled = true;
+  }
+
   function loadPreset(presetId: PresetId, startImmediately = true): void {
     currentPresetId = presetId;
+    isCustomDataset = false;
+    currentOverrides = null;
+    resetAiSummaryState();
     setCustomPresetOption(dom.presetSelect, null);
     dom.presetSelect.value = presetId;
     hideIngestBanner(dom);
@@ -450,6 +555,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   }
 
   function presentIngestResult(result: IngestResult): void {
+    isCustomDataset = true;
+    currentOverrides = null;
+    resetAiSummaryState();
+
     const parts: string[] = [];
     if (result.detectedEncoding === 'gb18030') {
       parts.push('编码：GB18030 自动转码');
@@ -514,7 +623,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (result.dashboard.degradedTwoColumnMode) {
       metaBits.push('2列自适应模式');
     }
-    metaBits.push('本地 Worker 计算');
+    metaBits.push(computeClient.isUsingWorker() ? '后台 Worker 计算' : '本地异步计算');
 
     setCustomPresetOption(dom.presetSelect, result.table.sourceName);
     hydrateDataset(result.table, result.dashboard, metaBits.join(' · '), true);
@@ -565,6 +674,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         err instanceof Error ? err.message : '文件解析失败，请检查表格格式后重试。';
       showIngestBanner(dom, 'error', '解析失败', `${file.name}：${msg}`);
       dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+      setInstantReadyFormula();
     }
   }
 
@@ -595,6 +705,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         err instanceof Error ? err.message : '剪贴板数据解析失败，请确认粘贴了有效表格。';
       showIngestBanner(dom, 'error', '粘贴解析失败', msg);
       dom.statusText.textContent = '粘贴解析失败 · 已保留当前看板';
+      setInstantReadyFormula();
     }
   }
 
@@ -716,7 +827,322 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
   });
 
-  // ---------------- Global Drag & Drop + Paste Listeners ----------------
+  // ---------------- M3: Mapping Drawer, AI Insights & Export Wiring ----------------
+  function closeExportMenu(): void {
+    dom.exportWrap.classList.remove('is-open');
+    dom.exportBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function openMappingDrawer(): void {
+    closeExportMenu();
+    closeAiModal();
+    renderMappingDrawerOptions(dom, currentTable, currentDashboard, currentOverrides);
+    dom.mappingBackdrop.classList.add('is-open');
+    dom.mappingDrawer.classList.add('is-open');
+  }
+
+  function closeMappingDrawer(): void {
+    dom.mappingBackdrop.classList.remove('is-open');
+    dom.mappingDrawer.classList.remove('is-open');
+  }
+
+  function openAiModal(): void {
+    closeExportMenu();
+    closeMappingDrawer();
+    renderLocalInsightsList(dom.aiLocalList, currentLocalInsights);
+    dom.aiBackdrop.classList.add('is-open');
+    dom.aiModal.classList.add('is-open');
+  }
+
+  function closeAiModal(): void {
+    dom.aiBackdrop.classList.remove('is-open');
+    dom.aiModal.classList.remove('is-open');
+  }
+
+  // Hydrate optional saved AI endpoint config (only when user previously opted in)
+  const savedAi = loadSavedAiConfig();
+  if (savedAi) {
+    dom.aiBaseUrlInput.value = savedAi.baseUrl;
+    dom.aiModelInput.value = savedAi.model;
+    dom.aiApiKeyInput.value = savedAi.apiKey ?? '';
+    dom.aiRememberCheckbox.checked = true;
+  } else {
+    dom.aiBaseUrlInput.value = AI_ENDPOINT_PRESETS[0].baseUrl;
+    dom.aiModelInput.value = AI_ENDPOINT_PRESETS[0].defaultModel;
+  }
+
+  dom.mappingBtn.addEventListener('click', () => {
+    openMappingDrawer();
+  });
+  dom.mappingCloseBtn.addEventListener('click', closeMappingDrawer);
+  dom.mappingBackdrop.addEventListener('click', closeMappingDrawer);
+
+  dom.mappingApplyBtn.addEventListener('click', () => {
+    const pMetric = dom.mappingPrimaryMetric.value;
+    const sMetric = dom.mappingSecondaryMetric.value;
+    const pDim = dom.mappingPrimaryDim.value;
+    const sDim = dom.mappingSecondaryDim.value;
+
+    const nextOverrides: ProfileOverrides = {
+      primaryMetricKey: pMetric || undefined,
+      secondaryMetricKey:
+        sMetric === '__none__' ? null : sMetric || undefined,
+      primaryDimensionKey: pDim || undefined,
+      secondaryDimensionKey:
+        sDim === '__none__' ? null : sDim || undefined,
+    };
+
+    const hasExplicitOverride =
+      nextOverrides.primaryMetricKey !== undefined ||
+      nextOverrides.secondaryMetricKey !== undefined ||
+      nextOverrides.primaryDimensionKey !== undefined ||
+      nextOverrides.secondaryDimensionKey !== undefined;
+
+    currentOverrides = hasExplicitOverride ? nextOverrides : null;
+    resetAiSummaryState();
+    const recomputed = buildDashboardFromTable(
+      currentTable,
+      currentOverrides ?? undefined,
+    );
+    const metaLabel = currentOverrides
+      ? '口径已手动微调 · 确定性重算'
+      : currentMetaLabel;
+    closeMappingDrawer();
+    hydrateDataset(currentTable, recomputed, metaLabel, true);
+    showIngestBanner(
+      dom,
+      'info',
+      '口径已更新',
+      '已按自定义指标与维度全量重算 KPI、图表与异动归因。',
+    );
+  });
+
+  dom.mappingResetBtn.addEventListener('click', () => {
+    currentOverrides = null;
+    resetAiSummaryState();
+    closeMappingDrawer();
+    if (!isCustomDataset) {
+      const preset = getPresetBundle(currentPresetId);
+      hydrateDataset(preset.table, preset.dashboard, '内置确定性预设', true);
+    } else {
+      const recomputed = buildDashboardFromTable(currentTable);
+      const label = computeClient.isUsingWorker() ? '后台 Worker 计算' : '本地异步计算';
+      hydrateDataset(currentTable, recomputed, label, true);
+    }
+    showIngestBanner(dom, 'info', '已恢复自动推荐', '指标与分类维度已恢复为系统自动推荐口径。');
+  });
+
+  dom.aiBtn.addEventListener('click', () => {
+    openAiModal();
+  });
+  dom.aiCloseBtn.addEventListener('click', closeAiModal);
+  dom.aiBackdrop.addEventListener('click', closeAiModal);
+
+  for (const preset of AI_ENDPOINT_PRESETS) {
+    const btn = dom.aiPresetButtons.get(preset.id);
+    btn?.addEventListener('click', () => {
+      dom.aiBaseUrlInput.value = preset.baseUrl;
+      dom.aiModelInput.value = preset.defaultModel;
+      if (!preset.requiresKey) {
+        dom.aiApiKeyInput.value = '';
+      }
+    });
+  }
+
+  dom.aiRememberCheckbox.addEventListener('change', () => {
+    if (!dom.aiRememberCheckbox.checked) {
+      clearSavedAiConfig();
+    } else {
+      saveAiConfig({
+        baseUrl: dom.aiBaseUrlInput.value.trim(),
+        model: dom.aiModelInput.value.trim(),
+        apiKey: dom.aiApiKeyInput.value.trim(),
+      });
+    }
+  });
+
+  dom.aiClearKeyBtn.addEventListener('click', () => {
+    dom.aiApiKeyInput.value = '';
+    dom.aiRememberCheckbox.checked = false;
+    clearSavedAiConfig();
+    dom.aiStreamStatus.textContent = '已清除本地保存密钥';
+  });
+
+  dom.aiAbortBtn.addEventListener('click', () => {
+    if (activeAiAbort) {
+      activeAiAbort.abort();
+    }
+  });
+
+  dom.aiGenerateBtn.addEventListener('click', async () => {
+    const config: AiEndpointConfig = {
+      baseUrl: dom.aiBaseUrlInput.value.trim(),
+      model: dom.aiModelInput.value.trim(),
+      apiKey: dom.aiApiKeyInput.value.trim() || undefined,
+    };
+
+    if (dom.aiRememberCheckbox.checked) {
+      saveAiConfig(config);
+    } else {
+      clearSavedAiConfig();
+    }
+
+    if (activeAiAbort) {
+      activeAiAbort.abort();
+    }
+    const controller = new AbortController();
+    activeAiAbort = controller;
+
+    dom.aiGenerateBtn.disabled = true;
+    dom.aiAbortBtn.disabled = false;
+    dom.aiStreamOutput.classList.remove('is-error');
+    dom.aiStreamOutput.textContent = '正在构造 100% 脱敏统计摘要并连接模型…';
+    dom.aiStreamStatus.textContent = '流式生成中…';
+
+    try {
+      const digest = buildSanitizedDigest(currentTable, currentDashboard);
+      let streamed = '';
+      const finalText = await streamBusinessInsights(config, digest, {
+        signal: controller.signal,
+        onDelta: (chunk) => {
+          if (!streamed) {
+            dom.aiStreamOutput.textContent = '';
+          }
+          streamed += chunk;
+          dom.aiStreamOutput.textContent = streamed;
+          dom.aiStreamOutput.scrollTop = dom.aiStreamOutput.scrollHeight;
+        },
+      });
+      currentAiSummary = finalText;
+      dom.aiStreamOutput.textContent = finalText;
+      dom.aiStreamStatus.textContent = '生成完成（将随导出写入报告）';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI 洞察生成失败，请检查配置。';
+      dom.aiStreamOutput.classList.add('is-error');
+      dom.aiStreamOutput.textContent = msg;
+      dom.aiStreamStatus.textContent = controller.signal.aborted ? '已中止' : '请求异常';
+    } finally {
+      if (activeAiAbort === controller) {
+        activeAiAbort = null;
+      }
+      dom.aiGenerateBtn.disabled = false;
+      dom.aiAbortBtn.disabled = true;
+    }
+  });
+
+  function setExportButtonsDisabled(disabled: boolean): void {
+    dom.exportXlsxBtn.disabled = disabled;
+    dom.exportPngBtn.disabled = disabled;
+    dom.exportHtmlBtn.disabled = disabled;
+  }
+
+  function buildExportPayload(): WorkbookExportPayload {
+    const chartImages = exportAllChartsOffscreen(
+      currentDashboard.charts,
+      760,
+      420,
+      2,
+    );
+    return {
+      table: currentTable,
+      dashboard: currentDashboard,
+      chartImages,
+      insights: currentLocalInsights,
+      aiSummaryText: currentAiSummary || undefined,
+      exportedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+      overrides: currentOverrides ?? undefined,
+    };
+  }
+
+  async function runExport(format: 'xlsx' | 'png' | 'html'): Promise<void> {
+    if (isExporting) {
+      return;
+    }
+    isExporting = true;
+    closeExportMenu();
+    setExportButtonsDisabled(true);
+
+    const prevStatus = dom.statusText.textContent ?? '';
+    const baseName = sanitizeExportBaseName(currentTable.sourceName);
+
+    try {
+      dom.statusText.textContent = '正在离屏渲染 2x 高清图表…';
+      // Yield one frame so the status pill updates before synchronous offscreen canvas renders
+      await new Promise<void>((r) => window.setTimeout(r, 16));
+      const payload = buildExportPayload();
+
+      if (format === 'xlsx') {
+        dom.statusText.textContent = '正在按需加载 ExcelJS 并写入真公式工作簿…';
+        const { exportWorkbookToXlsx } = await import('../core/xlsx-io');
+        const bytes = await exportWorkbookToXlsx(payload);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy.buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        const filename = `${baseName}_SheetSwarm成品.xlsx`;
+        triggerBlobDownload(blob, filename);
+        dom.statusText.textContent = `已导出 ${filename}`;
+        showIngestBanner(
+          dom,
+          'info',
+          '导出完成',
+          `三页式成品工作簿「${filename}」已生成（含清洗明细 + 真 SUMIF 公式汇总 + ${payload.chartImages.length} 张 2x 高清图）。`,
+        );
+      } else if (format === 'png') {
+        dom.statusText.textContent = '正在原生 Canvas 2D 合成高清长图…';
+        const blob = await exportDashboardToLongPng(payload);
+        const filename = `${baseName}_看板长图.png`;
+        triggerBlobDownload(blob, filename);
+        dom.statusText.textContent = `已导出 ${filename}`;
+        showIngestBanner(
+          dom,
+          'info',
+          '导出完成',
+          `高清 Retina 2x 长图「${filename}」已生成下载。`,
+        );
+      } else {
+        dom.statusText.textContent = '正在打包单文件离线 HTML 报告…';
+        const html = buildOfflineHtmlSnapshot(payload);
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        const filename = `${baseName}_离线报告.html`;
+        triggerBlobDownload(blob, filename);
+        dom.statusText.textContent = `已导出 ${filename}`;
+        showIngestBanner(
+          dom,
+          'info',
+          '导出完成',
+          `离线单文件报告「${filename}」已生成（零外链，断网双击即可浏览）。`,
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导出失败，请稍后重试。';
+      dom.statusText.textContent = prevStatus || '导出失败';
+      showIngestBanner(dom, 'error', '导出失败', msg);
+    } finally {
+      isExporting = false;
+      setExportButtonsDisabled(false);
+    }
+  }
+
+  dom.exportBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = !dom.exportWrap.classList.contains('is-open');
+    dom.exportWrap.classList.toggle('is-open', opening);
+    dom.exportBtn.setAttribute('aria-expanded', String(opening));
+  });
+
+  dom.exportXlsxBtn.addEventListener('click', () => {
+    void runExport('xlsx');
+  });
+  dom.exportPngBtn.addEventListener('click', () => {
+    void runExport('png');
+  });
+  dom.exportHtmlBtn.addEventListener('click', () => {
+    void runExport('html');
+  });
+
+  // ---------------- Global Drag & Drop + Paste + Blur + Escape Listeners ----------------
   const onDragEnter = (e: DragEvent) => {
     if (!e.dataTransfer?.types?.includes('Files')) {
       return;
@@ -761,6 +1187,26 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
   };
 
+  const onWindowBlur = () => {
+    dragDepth = 0;
+    dom.dropOverlay.classList.remove('is-visible');
+  };
+
+  const onDocumentClick = (e: MouseEvent) => {
+    const target = e.target as Node | null;
+    if (target && !dom.exportWrap.contains(target)) {
+      closeExportMenu();
+    }
+  };
+
+  const onWindowKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      closeExportMenu();
+      closeMappingDrawer();
+      closeAiModal();
+    }
+  };
+
   const onPaste = (e: ClipboardEvent) => {
     if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
       return;
@@ -777,7 +1223,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   window.addEventListener('dragover', onDragOver);
   window.addEventListener('dragleave', onDragLeave);
   window.addEventListener('drop', onDrop);
+  window.addEventListener('blur', onWindowBlur);
   window.addEventListener('paste', onPaste);
+  window.addEventListener('keydown', onWindowKeyDown);
+  document.addEventListener('click', onDocumentClick);
 
   // Initial mount: hydrate default ecommerce preset and launch Showcase playback
   loadPreset(currentPresetId, true);
@@ -788,7 +1237,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('paste', onPaste);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      document.removeEventListener('click', onDocumentClick);
+      if (activeAiAbort) {
+        activeAiAbort.abort();
+        activeAiAbort = null;
+      }
       if (fxPulseTimer !== null) {
         window.clearTimeout(fxPulseTimer);
       }

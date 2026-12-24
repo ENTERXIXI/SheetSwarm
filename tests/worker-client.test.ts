@@ -16,7 +16,9 @@ describe('ComputeClient fallback & stale-request guard', () => {
     expect(r2!.table.sourceName).toBe('second.tsv');
     expect(r2!.dashboard.degradedTwoColumnMode).toBe(true);
     expect(r2!.dashboard.metrics[0].value).toBe(800);
+    expect(client.isUsingWorker()).toBe(false);
 
     client.destroy();
   });
 });
+

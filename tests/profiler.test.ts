@@ -243,4 +243,137 @@ describe('L2 deterministic profiler & 2-column fallback engine (profiler.ts)', (
     const cleanEvents = dashboard.events.filter((e) => e.type === 'CLEAN_CELL');
     expect(cleanEvents).toHaveLength(8);
   });
+
+  it('preserves 3~4 decimal aggregation precision and exact Sankey conservation with 10000x scaling', () => {
+    const rows = Array.from({ length: 10 }, (_, i) => ({
+      col_1: i < 5 ? '批次A' : '批次B',
+      col_2: i % 2 === 0 ? '渠道X' : '渠道Y',
+      col_3: 0.0045,
+    }));
+    const table: DataTable = {
+      sourceName: 'micro-decimals.csv',
+      columns: [
+        { key: 'col_1', label: '批次', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '单次损耗', type: 'number', originalIndex: 2 },
+      ],
+      rows,
+      auditLogs: [],
+    };
+
+    const dashboard = buildDashboardFromTable(table);
+    expect(dashboard.metrics[0].value).toBe(0.045);
+
+    const sankey = dashboard.charts.find((c) => c.kind === 'sankey')
+      ?.dataset as SankeyChartDataset;
+    expect(sankey).toBeDefined();
+    const totalFlow = Math.round(
+      sankey.links.reduce((s, l) => s + l.value, 0) * 10000,
+    ) / 10000;
+    expect(totalFlow).toBe(0.045);
+  });
+
+  it('scales percent metrics by 100x in ECharts datasets with % unit instead of showing 0.14%', () => {
+    const table: DataTable = {
+      sourceName: 'conversion.csv',
+      columns: [
+        { key: 'col_1', label: '大区', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '转化率', type: 'percent', originalIndex: 2 },
+      ],
+      rows: [
+        { col_1: '华东', col_2: '直播', col_3: 0.142 },
+        { col_1: '华南', col_2: '货架', col_3: 0.258 },
+        { col_1: '华北', col_2: '私域', col_3: 0.185 },
+      ],
+      auditLogs: [],
+    };
+
+    const dashboard = buildDashboardFromTable(table);
+    const donut = dashboard.charts.find((c) => c.kind === 'pie')
+      ?.dataset as PieChartDataset;
+    expect(donut.unit).toBe('%');
+    const sliceMap = new Map(donut.slices.map((s) => [s.name, s.value]));
+    expect(sliceMap.get('华东')).toBe(14.2);
+    expect(sliceMap.get('华南')).toBe(25.8);
+    expect(sliceMap.get('华北')).toBe(18.5);
+  });
+
+  it('aggregates mixed-sign bidirectional ledgers by absolute magnitude in Donut/Treemap/Sankey and annotates subtitle', () => {
+    const table: DataTable = {
+      sourceName: 'bank-bidirectional.csv',
+      columns: [
+        { key: 'col_1', label: '日期', type: 'date', originalIndex: 0 },
+        { key: 'col_2', label: '账户', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '收支分类', type: 'string', originalIndex: 2 },
+        { key: 'col_4', label: '变动金额', type: 'currency', originalIndex: 3 },
+      ],
+      rows: [
+        { col_1: '2026-01-01', col_2: '招行卡', col_3: '工资收入', col_4: 15000 },
+        { col_1: '2026-01-03', col_2: '招行卡', col_3: '房租支出', col_4: -4200 },
+        { col_1: '2026-01-05', col_2: '微信', col_3: '餐饮支出', col_4: -1800 },
+        { col_1: '2026-01-10', col_2: '微信', col_3: '理财分红', col_4: 600 },
+      ],
+      auditLogs: [],
+    };
+
+    const dashboard = buildDashboardFromTable(table);
+    const expectedAbsTotal = 15000 + 4200 + 1800 + 600;
+
+    const donutChart = dashboard.charts.find((c) => c.kind === 'pie')!;
+    const treemapChart = dashboard.charts.find((c) => c.kind === 'treemap')!;
+    const sankeyChart = dashboard.charts.find((c) => c.kind === 'sankey')!;
+
+    expect(donutChart.subtitle).toContain('含双向正负流水，按绝对规模聚合');
+    expect(treemapChart.subtitle).toContain('含双向正负流水，按绝对规模聚合');
+    expect(sankeyChart.subtitle).toContain('含双向正负流水，按绝对规模聚合');
+
+    // Negative outflow rows must NOT be dropped in Donut or Sankey
+    const donutSum = (donutChart.dataset as PieChartDataset).slices.reduce(
+      (s, sl) => s + sl.value,
+      0,
+    );
+    expect(donutSum).toBe(expectedAbsTotal);
+
+    const sankey = sankeyChart.dataset as SankeyChartDataset;
+    const depthByName = new Map(sankey.nodes.map((n) => [n.name, n.depth]));
+    const layer01Flow = sankey.links
+      .filter((l) => depthByName.get(l.source) === 0 && depthByName.get(l.target) === 1)
+      .reduce((s, l) => s + l.value, 0);
+    expect(layer01Flow).toBe(expectedAbsTotal);
+  });
+
+  it('applies ProfileOverrides to recompute KPIs and charts deterministically and safely falls back on invalid keys', () => {
+    const bytes = new Uint8Array(
+      readFileSync(join(FIXTURES_DIR, 'ecommerce-dirty.csv')),
+    );
+    const parsed = parseDelimitedBytes(bytes, 'ecommerce-dirty.csv');
+    const profitCol = parsed.table.columns.find((c) => c.label === '毛利(元)')!;
+    const channelCol = parsed.table.columns.find((c) => c.label === '销售渠道')!;
+
+    const overridden = buildDashboardFromTable(parsed.table, {
+      primaryMetricKey: profitCol.key,
+      secondaryMetricKey: null,
+      primaryDimensionKey: channelCol.key,
+    });
+
+    expect(overridden.metrics[0].label).toContain('毛利');
+    expect(overridden.metrics[0].value).toBe(786566);
+    expect(overridden.resolvedMapping?.primaryMetricKey).toBe(profitCol.key);
+    expect(overridden.resolvedMapping?.secondaryMetricKey).toBeNull();
+    expect(overridden.resolvedMapping?.primaryDimensionKey).toBe(channelCol.key);
+
+    const donut = overridden.charts.find((c) => c.kind === 'pie')!;
+    expect(donut.dimensionKey).toBe(channelCol.key);
+    expect(donut.title).toContain('销售渠道');
+
+    // Invalid keys must safely fall back without crashing
+    const fallback = buildDashboardFromTable(parsed.table, {
+      primaryMetricKey: 'non_existent_metric',
+      primaryDimensionKey: 'non_existent_dim',
+    });
+    expect(fallback.metrics[0].value).toBe(2356400);
+    expect(fallback.charts.length).toBeGreaterThanOrEqual(4);
+  });
 });
+
