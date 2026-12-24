@@ -231,6 +231,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   const litMetrics = new Set<string>();
   const drawnCharts = new Set<string>();
   const progressiveRenderedCharts = new Set<string>();
+  const announcedCharts = new Set<string>();
   const flaggedAnomalies = new Map<string, FlagAnomalyEvent>();
   const flaggedAnomalyList: FlagAnomalyEvent[] = [];
   let activeAnomaly: FlagAnomalyEvent | null = null;
@@ -560,7 +561,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       return null;
     }
 
-    const maxRows = Math.min(currentTable.rows.length, 12);
+    const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
+    const theadBottom = Math.max(
+      wrapRect.top,
+      dom.sheetThead.getBoundingClientRect().bottom,
+    );
+    const availH = Math.max(0, wrapRect.bottom - theadBottom);
+    const fitRows = Math.max(4, Math.min(12, Math.floor(availH / 32)));
+    const maxRows = Math.min(currentTable.rows.length, fitRows);
     const visibleSet = new Set(visibleSheetRowIndices);
     const rowIndices: number[] = [];
     for (let i = 0; i < maxRows; i++) {
@@ -574,7 +582,6 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
     let columnKeys: string[];
     if (window.innerWidth < 768) {
-      const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
       const colHeads = Array.from(
         dom.sheetThead.querySelectorAll<HTMLElement>(
           'th.col-letter-head[data-col-key]',
@@ -626,15 +633,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (rect.width <= 0 || rect.height <= 0) {
       return null;
     }
-    // Gently scroll down vertically only when needed; never fight horizontally or pull back upward
-    if (rect.bottom > wrapRect.bottom) {
-      dom.sheetScrollWrap.scrollTop += rect.bottom - wrapRect.bottom + 4;
-    }
-    const updated = td.getBoundingClientRect();
-    if (updated.bottom < theadBottom || updated.top > wrapRect.bottom) {
+    if (rect.bottom <= theadBottom || rect.top >= wrapRect.bottom) {
       return null;
     }
-    return updated;
+    return rect;
   }
 
   function onCellReveal(rowIdx: number, colKey: string): void {
@@ -666,8 +668,19 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     ref.card.classList.remove('is-pending');
     ref.card.classList.add('is-drawn');
 
-    if ((spec.act ?? 2) !== currentAct) {
+    const chartAct = spec.act ?? 2;
+    if (chartAct !== currentAct) {
       return null;
+    }
+
+    if (!announcedCharts.has(chartId)) {
+      announcedCharts.add(chartId);
+      if (runMode === 'showcase' && !swarm.isReducedMotion()) {
+        pulseFxBar(
+          `ACT${chartAct}`,
+          `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
+        );
+      }
     }
 
     const localPts = chartManager.renderChartProgressive(
@@ -824,10 +837,13 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
           ref.card.classList.add('is-drawn');
           const chartAct = spec.act ?? 2;
           if (runMode === 'showcase' && !swarm.isReducedMotion()) {
-            pulseFxBar(
-              `ACT${chartAct}`,
-              `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
-            );
+            if (!announcedCharts.has(event.chartId)) {
+              announcedCharts.add(event.chartId);
+              pulseFxBar(
+                `ACT${chartAct}`,
+                `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
+              );
+            }
             if (
               chartAct === currentAct &&
               !progressiveRenderedCharts.has(event.chartId)
@@ -871,12 +887,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     currentMetaLabel = metaLabel;
 
     chartManager.disposeAll();
+    chartManager.resetProgressiveState();
     filledCells.clear();
     activeWaveColumnKeys = [];
     cleanedCells.clear();
     litMetrics.clear();
     drawnCharts.clear();
     progressiveRenderedCharts.clear();
+    announcedCharts.clear();
     flaggedAnomalies.clear();
     flaggedAnomalyList.length = 0;
     activeAnomaly = null;
@@ -2013,13 +2031,41 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
   for (const [act, tabBtn] of dom.sheetTabs.entries()) {
     tabBtn.addEventListener('click', () => {
-      ensureAllCellsFilled();
-      swarm.jumpToAct(act);
-      if (
+      const isInstantOrPaused =
         runMode === 'instant' ||
         swarm.isReducedMotion() ||
-        dom.statusPill.classList.contains('is-paused')
+        dom.statusPill.classList.contains('is-paused');
+
+      // Clicking Act 1 tab while Act 1 is actively playing keeps natural playback uninterrupted
+      if (
+        act === 1 &&
+        currentAct === 1 &&
+        !isInstantOrPaused &&
+        dom.statusPill.classList.contains('is-playing')
       ) {
+        return;
+      }
+
+      if (act > 1 || isInstantOrPaused) {
+        ensureAllCellsFilled();
+      }
+
+      // Reset any in-progress chart state that hasn't completed so re-entering starts cleanly from step 1
+      for (const spec of currentDashboard.charts) {
+        if (!drawnCharts.has(spec.id)) {
+          chartManager.resetProgressiveState(spec.id);
+          progressiveRenderedCharts.delete(spec.id);
+          announcedCharts.delete(spec.id);
+          const ref = chartRefs.get(spec.id);
+          if (ref) {
+            ref.card.classList.remove('is-drawn');
+            ref.card.classList.add('is-pending');
+          }
+        }
+      }
+
+      swarm.jumpToAct(act);
+      if (isInstantOrPaused) {
         for (const spec of currentDashboard.charts) {
           if ((spec.act ?? 2) === act) {
             drawnCharts.add(spec.id);

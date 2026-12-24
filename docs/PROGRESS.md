@@ -156,6 +156,11 @@
   - 移除 `.cell-skeleton` 灰色占位块，`.cell-unfilled` 改为干净空白电子表格单元格、`.cell-just-filled` 改为克制 280ms 淡蓝闪入，`.chart-card.is-pending` 采用纯白微网格底纹；
   - `filledRows` 升级为单元格级 `filledCells`，实现 `resolveColumnWavePlan()`、`resolveCellRect()`、`onCellReveal()`（行末可视列揭示时静默补齐非可视列）与 `onChartProgress()`；保障极速模式、`prefers-reduced-motion` 及手动切页签 100% 调用 `ensureAllCellsFilled()` 并直出终态图表
 - [x] **单元测试与双模式校验**：新增 `tests/chart-progression.test.ts` 覆盖全部 7 类图表与双内置预设，确认 `tests/core-boundary.test.ts` 及全量 11 个测试文件通过，增量更新 `docs/SPEC.md` 第 12 章与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+- [x] **M6 审查收口整改（`fix(m6)`）**：
+  - `src/engines/swarm-canvas.ts` & `src/ui/app.ts`：`ColumnWaveWorker` 新增 `hasValidPos` / `targetVisible` 严禁在占位坐标绘制悬空指针，仅在切换单元格或 `syncSize()` 后重新测量大幅减少 60fps 强制回流；`resolveColumnWavePlan()` 按表格可视区高度动态计算首屏行数上限（`Math.max(4, Math.min(12, Math.floor(availH / 32)))`）并移除 `resolveCellRect()` 中的主动 `scrollTop` 滚屏，同时将超屏 `FILL_CELL` 事件延后至波浪结束后统一补齐
+  - `src/engines/charts.ts` & `src/ui/app.ts`：`ChartManager` 新增 `resetProgressiveState(chartId?)` 清理未完成渐进图步进缓存与残余画布；Act 1 播放中点击「① 经营明细表」保持自然播放不误提前暴露全表，切幕/重播时同步清理未完图表缓存防步进倒退
+  - `src/ui/app.ts`：新增 `announcedCharts` 集合，在 `onChartProgress()` 首次进入图表生长起点即刻同步更新顶部 `fx` 公式栏，与微指针画图动作零延迟对齐
+
 
 
 

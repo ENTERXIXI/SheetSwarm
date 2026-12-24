@@ -102,6 +102,8 @@ interface ColumnWaveWorker {
   toY: number;
   opacity: number;
   lastRevealedRowPos: number;
+  hasValidPos: boolean;
+  targetVisible: boolean;
 }
 
 interface ColumnWaveState {
@@ -113,6 +115,7 @@ interface ColumnWaveState {
   pendingEvents: FillCellEvent[];
   elapsedMs: number;
   maxWaveStep: number;
+  needsRemeasure: boolean;
 }
 
 const WORKER_ROSTER: readonly WorkerProfile[] = [
@@ -551,6 +554,9 @@ export class SwarmCanvasEngine {
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.columnWave) {
+      this.columnWave.needsRemeasure = true;
+    }
   }
 
   private initCursors(): void {
@@ -733,12 +739,14 @@ export class SwarmCanvasEngine {
       colIdx,
       colKey,
       color: WAVE_COLUMN_COLORS[colIdx % WAVE_COLUMN_COLORS.length],
-      x: 40 + colIdx * 80,
-      y: 40,
-      fromY: 40,
-      toY: 40,
+      x: 0,
+      y: 0,
+      fromY: 0,
+      toY: 0,
       opacity: 0,
       lastRevealedRowPos: -1,
+      hasValidPos: false,
+      targetVisible: false,
     }));
 
     const maxWaveStep =
@@ -753,6 +761,7 @@ export class SwarmCanvasEngine {
       pendingEvents: batch,
       elapsedMs: 0,
       maxWaveStep,
+      needsRemeasure: false,
     };
 
     this.eventCursor = scan;
@@ -772,6 +781,8 @@ export class SwarmCanvasEngine {
     const rawStep = wave.elapsedMs / WAVE_STEP_MS;
     const totalRows = wave.rowIndices.length;
     const totalCols = wave.columnKeys.length;
+    const shouldRemeasure = wave.needsRemeasure;
+    wave.needsRemeasure = false;
     let anyVisible = false;
 
     for (const worker of wave.workers) {
@@ -791,22 +802,26 @@ export class SwarmCanvasEngine {
           if (rect) {
             const centerX = rect.x + rect.width * 0.5;
             const centerY = rect.y + rect.height * 0.5;
-            if (pos === 0) {
+            if (!worker.hasValidPos) {
               worker.x = centerX;
               worker.fromY = Math.max(rect.y - 6, 4);
               worker.y = worker.fromY;
               worker.toY = centerY;
+              worker.hasValidPos = true;
             } else {
               worker.x = centerX;
               worker.fromY = worker.y;
               worker.toY = centerY;
             }
+            worker.targetVisible = true;
             this.cellFlashes.push({
               rect,
               color: worker.color,
               elapsed: 0,
               duration: WAVE_CELL_FLASH_MS,
             });
+          } else {
+            worker.targetVisible = false;
           }
           this.options.onCellReveal?.(rowIdx, worker.colKey);
           wave.revealedCountsByRow.set(
@@ -815,33 +830,54 @@ export class SwarmCanvasEngine {
           );
         }
         worker.lastRevealedRowPos = targetRowPos;
-      }
-
-      if (localFloat < totalRows) {
-        const activePos = Math.min(totalRows - 1, Math.floor(localFloat));
-        const activeRowIdx = wave.rowIndices[activePos];
+      } else if (
+        shouldRemeasure &&
+        localFloat < totalRows &&
+        worker.lastRevealedRowPos >= 0
+      ) {
+        const activeRowIdx = wave.rowIndices[worker.lastRevealedRowPos];
         const liveRect = this.toLocalRect(
           this.options.resolveCellRect?.(activeRowIdx, worker.colKey) ?? null,
         );
         if (liveRect) {
           worker.x = liveRect.x + liveRect.width * 0.5;
           worker.toY = liveRect.y + liveRect.height * 0.5;
+          if (!worker.hasValidPos) {
+            worker.fromY = Math.max(liveRect.y - 6, 4);
+            worker.y = worker.fromY;
+            worker.hasValidPos = true;
+          }
+          worker.targetVisible = true;
+        } else {
+          worker.targetVisible = false;
         }
-        const frac = localFloat - Math.floor(localFloat);
-        const eased = easeOutCubic(Math.min(frac * 1.45, 1));
-        worker.y = worker.fromY + (worker.toY - worker.fromY) * eased;
-        worker.opacity = Math.min(1, worker.opacity + dt / 75);
-        anyVisible = true;
+      }
+
+      if (localFloat < totalRows) {
+        if (worker.hasValidPos && worker.targetVisible) {
+          const frac = localFloat - Math.floor(localFloat);
+          const eased = easeOutCubic(Math.min(frac * 1.45, 1));
+          worker.y = worker.fromY + (worker.toY - worker.fromY) * eased;
+          worker.opacity = Math.min(1, worker.opacity + dt / 75);
+          anyVisible = true;
+        } else {
+          worker.opacity = Math.max(0, worker.opacity - dt / 120);
+          if (worker.hasValidPos && worker.opacity > 0.01) {
+            anyVisible = true;
+          }
+        }
       } else {
-        worker.y = worker.toY;
+        if (worker.hasValidPos) {
+          worker.y = worker.toY;
+        }
         worker.opacity = Math.max(0, worker.opacity - dt / 150);
-        if (worker.opacity > 0.01) {
+        if (worker.hasValidPos && worker.opacity > 0.01) {
           anyVisible = true;
         }
       }
     }
 
-    // Check which FILL_CELL events have all of their target rows revealed across all wave columns
+    // Check which FILL_CELL events have all of their in-wave target rows revealed across all wave columns
     for (const evt of wave.pendingEvents) {
       if (this.appliedIds.has(evt.id)) {
         continue;
@@ -850,6 +886,10 @@ export class SwarmCanvasEngine {
         evt.rowIndices && evt.rowIndices.length > 0
           ? evt.rowIndices
           : [evt.rowIndex];
+      const hasWaveRow = targetRows.some((rIdx) => wave.rowIndexSet.has(rIdx));
+      if (!hasWaveRow) {
+        continue;
+      }
       const allCovered = targetRows.every(
         (rIdx) =>
           !wave.rowIndexSet.has(rIdx) ||
@@ -1544,7 +1584,9 @@ export class SwarmCanvasEngine {
     // 3. Render Act 1 diagonal column-wave micro-pointers (strictly trail-free, no pills)
     if (this.columnWave) {
       for (const worker of this.columnWave.workers) {
-        drawMicroPointer(ctx, worker.x, worker.y, worker.color, worker.opacity);
+        if (worker.hasValidPos) {
+          drawMicroPointer(ctx, worker.x, worker.y, worker.color, worker.opacity);
+        }
       }
     }
 

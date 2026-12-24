@@ -1305,6 +1305,20 @@ export class ChartManager {
     );
   }
 
+  public resetProgressiveState(chartId?: string): void {
+    if (chartId !== undefined) {
+      if (this.progressiveSteps.has(chartId)) {
+        this.progressiveSteps.delete(chartId);
+        this.charts.get(chartId)?.instance.clear();
+      }
+      return;
+    }
+    for (const id of this.progressiveSteps.keys()) {
+      this.charts.get(id)?.instance.clear();
+    }
+    this.progressiveSteps.clear();
+  }
+
   public resizeAll(): void {
     this.scheduleResizeAndFlush();
   }
