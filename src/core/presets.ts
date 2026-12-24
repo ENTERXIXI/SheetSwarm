@@ -860,7 +860,8 @@ function buildPersonalLedgerPreset(): PresetBundle {
       label: '弹性消费占比',
       value: round2(discretionaryRatio * 100),
       formattedValue: formatPercent(discretionaryRatio),
-      formula: '=SUMIF(C2:C19,"弹性类目",E2:E19)/SUM(E2:E19)',
+      formula:
+        '=SUM(SUMIF(C2:C19,{"餐饮美食","数码订阅","休闲娱乐"},E2:E19))/SUM(E2:E19)',
       deltaPercent: 5.2,
     },
   ];

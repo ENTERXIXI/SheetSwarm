@@ -110,6 +110,15 @@ function formatFull(value: number, unit = ''): string {
   return unit === '元' ? `¥${formatted}` : `${formatted}${unit}`;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildLineOption(
   dataset: LineChartDataset,
   animate: boolean,
@@ -213,8 +222,8 @@ function buildBarOption(
           const rec = item as { name?: string; value?: number };
           const val = Number(rec.value ?? 0);
           const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
-          return `<div style="font-weight:600;margin-bottom:4px">${rec.name ?? ''}</div>
-            <div>${firstSeries?.name ?? '数值'}：<b>${formatFull(val, unit)}</b></div>
+          return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(rec.name ?? '')}</div>
+            <div>${escapeHtml(firstSeries?.name ?? '数值')}：<b>${escapeHtml(formatFull(val, unit))}</b></div>
             <div style="color:#94a3b8">占 Top 合计：${pct}%</div>`;
         },
       },
@@ -299,9 +308,9 @@ function buildBarOption(
           };
           const val = Number(item.value ?? 0);
           const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
-          return `${item.marker ?? ''}${item.seriesName ?? ''}：<b>${formatFull(val, unit)}</b> <span style="color:#94a3b8">(${pct}%)</span>`;
+          return `${item.marker ?? ''}${escapeHtml(item.seriesName ?? '')}：<b>${escapeHtml(formatFull(val, unit))}</b> <span style="color:#94a3b8">(${pct}%)</span>`;
         });
-        return `<div style="font-weight:600;margin-bottom:4px">${axisLabel}</div>${lines.join('<br/>')}<div style="margin-top:4px;padding-top:4px;border-top:1px solid #334155;color:#cbd5e1">合计：<b>${formatFull(total, unit)}</b></div>`;
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(axisLabel)}</div>${lines.join('<br/>')}<div style="margin-top:4px;padding-top:4px;border-top:1px solid #334155;color:#cbd5e1">合计：<b>${escapeHtml(formatFull(total, unit))}</b></div>`;
       },
     },
     legend: {
@@ -378,11 +387,11 @@ function buildScatterOption(
           seriesName?: string;
         };
         const [x, y, size, name] = rec.value ?? [0, 0, 0, ''];
-        return `<div style="font-weight:600;margin-bottom:4px">${name}</div>
-          <div>分组：${rec.seriesName ?? ''}</div>
-          <div>${dataset.xLabel}：<b>${formatFull(x, dataset.xUnit ?? '')}</b></div>
-          <div>${dataset.yLabel}：<b>${formatFull(y, dataset.yUnit ?? '')}</b></div>
-          <div>${dataset.sizeLabel}：<b>${formatFull(size, '元')}</b></div>`;
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(String(name ?? ''))}</div>
+          <div>分组：${escapeHtml(rec.seriesName ?? '')}</div>
+          <div>${escapeHtml(dataset.xLabel)}：<b>${escapeHtml(formatFull(x, dataset.xUnit ?? ''))}</b></div>
+          <div>${escapeHtml(dataset.yLabel)}：<b>${escapeHtml(formatFull(y, dataset.yUnit ?? ''))}</b></div>
+          <div>${escapeHtml(dataset.sizeLabel)}：<b>${escapeHtml(formatFull(size, '元'))}</b></div>`;
       },
     },
     legend: {
@@ -488,8 +497,8 @@ function buildPieOption(
             : total > 0
               ? ((val / total) * 100).toFixed(1)
               : '0.0';
-        return `<div style="font-weight:600;margin-bottom:4px">${rec.name ?? ''}</div>
-          <div>金额：<b>${formatFull(val, unit)}</b></div>
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(rec.name ?? '')}</div>
+          <div>金额：<b>${escapeHtml(formatFull(val, unit))}</b></div>
           <div style="color:#94a3b8">占比：${pct}%</div>`;
       },
     },
@@ -551,8 +560,8 @@ function buildHeatmapOption(
         const xName = dataset.xLabels[xi] ?? '';
         const yName = dataset.yLabels[yi] ?? '';
         const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
-        return `<div style="font-weight:600;margin-bottom:4px">${yName} × ${xName}</div>
-          <div>汇总：<b>${formatFull(val, unit)}</b></div>
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(yName)} × ${escapeHtml(xName)}</div>
+          <div>汇总：<b>${escapeHtml(formatFull(val, unit))}</b></div>
           <div style="color:#94a3b8">占全局：${pct}%</div>`;
       },
     },
@@ -604,7 +613,10 @@ function buildHeatmapOption(
         label: {
           show: true,
           fontSize: compact ? 9 : 11,
+          fontWeight: 600,
           color: '#0f172a',
+          textBorderColor: 'rgba(255, 255, 255, 0.78)',
+          textBorderWidth: 2,
           formatter: (p) => {
             const arr = p.value as [number, number, number];
             const val = arr?.[2] ?? 0;
@@ -644,8 +656,8 @@ function buildTreemapOption(
           .map((n) => n.name)
           .filter(Boolean)
           .join(' / ');
-        return `<div style="font-weight:600;margin-bottom:4px">${path || rec.name || ''}</div>
-          <div>汇总：<b>${formatFull(val, unit)}</b></div>
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(path || rec.name || '')}</div>
+          <div>汇总：<b>${escapeHtml(formatFull(val, unit))}</b></div>
           <div style="color:#94a3b8">占比：${pct}%</div>`;
       },
     },
@@ -719,12 +731,12 @@ function buildSankeyOption(
         const val = Number(rec.value ?? rec.data?.value ?? 0);
         const pct = totalFlow > 0 ? ((val / totalFlow) * 100).toFixed(1) : '0.0';
         if (rec.dataType === 'edge' && rec.data) {
-          return `<div style="font-weight:600;margin-bottom:4px">${rec.data.source} → ${rec.data.target}</div>
-            <div>流向金额：<b>${formatFull(val, unit)}</b></div>
+          return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(rec.data.source ?? '')} → ${escapeHtml(rec.data.target ?? '')}</div>
+            <div>流向金额：<b>${escapeHtml(formatFull(val, unit))}</b></div>
             <div style="color:#94a3b8">占总量：${pct}%</div>`;
         }
-        return `<div style="font-weight:600;margin-bottom:4px">${rec.name ?? ''}</div>
-          <div>节点总流量：<b>${formatFull(val, unit)}</b></div>
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(rec.name ?? '')}</div>
+          <div>节点总流量：<b>${escapeHtml(formatFull(val, unit))}</b></div>
           <div style="color:#94a3b8">占总量：${pct}%</div>`;
       },
     },
@@ -795,6 +807,7 @@ interface ManagedChart {
   container: HTMLElement;
   instance: ECharts;
   spec: ChartSpec;
+  compact: boolean;
 }
 
 interface PendingChart {
@@ -847,10 +860,10 @@ export class ChartManager {
         existing.instance.dispose();
       }
       instance = init(container, undefined, { renderer: 'canvas' });
-      this.charts.set(spec.id, { container, instance, spec });
+      this.charts.set(spec.id, { container, instance, spec, compact });
     }
 
-    this.charts.set(spec.id, { container, instance, spec });
+    this.charts.set(spec.id, { container, instance, spec, compact });
     instance.setOption(option, { notMerge: true });
     instance.resize();
   }
@@ -920,6 +933,14 @@ export class ChartManager {
         }
         const rect = entry.container.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
+          const nextCompact = rect.width < 360;
+          if (nextCompact !== entry.compact) {
+            const option = buildChartOption(entry.spec, false, nextCompact);
+            if (option) {
+              entry.instance.setOption(option, { notMerge: true });
+            }
+            entry.compact = nextCompact;
+          }
           entry.instance.resize();
         }
       }

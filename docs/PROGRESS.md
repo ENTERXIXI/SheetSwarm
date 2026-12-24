@@ -44,4 +44,11 @@
 - [x] 实现顶层 60fps Retina 30 光标蜂群引擎 `src/engines/swarm-canvas.ts`（DPR ≤ 2、三次贝塞尔拖尾、角色胶囊、动态选区脉冲、零写死坐标 `resolveTargetRect`、完整播放控制与 `visibilitychange`/`prefers-reduced-motion` 保护）
 - [x] 实现纯原生 TS 类表格工作台 UI（`src/ui/styles.css`、`src/ui/views.ts`、`src/ui/app.ts` 与 `src/main.ts`），支持 Ribbon 控制栏、`fx` 公式栏、三幕切换、炫技/极速双模式、桌面 2×2 网格与手机竖横屏无溢出适配
 - [x] 增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile` 全量校验
+- [x] **M1 审查收口整改（`fix(m1)`）**：
+  - `src/engines/swarm-canvas.ts`：新增 `drawRoundedRect` 兼容回退（`moveTo` + `arcTo`）并统一管理/清理 `finishTimer` 消除重播切模式清屏竞态
+  - `src/ui/app.ts`：`DRAW_CHART` 支持竖屏超视口自动 `scrollIntoView`；极速模式改为仅即时渲染当前幕次图表、其余幕次切页按需渲染，并收尾写入 `=SWARM.READY(...)` 公式栏
+  - `src/engines/charts.ts`：所有 6 类图表 Tooltip HTML 统一 `escapeHtml` 防 XSS；`ManagedChart` 追踪 `compact` 断点并在横竖屏/窄宽跨阈值时自动重绘；热力图标签增加白色描边提升深蓝高值可读性
+  - `src/ui/styles.css`：`.app-shell` 改为 `height: 100vh; height: 100dvh;`（移除 `min-height: 100vh`）避免 iOS Safari 底部栏被顶出；双行粘性表头统一 `24px` 精确对齐
+  - `src/core/presets.ts` & `tests/core-boundary.test.ts`：修正个人账单弹性消费占比数组公式为 `=SUM(SUMIF(C2:C19,{"餐饮美食","数码订阅","休闲娱乐"},E2:E19))/SUM(E2:E19)`，并新增 `src/**/*.ts` 禁止引入 `node:*` 内置模块守卫单测
+
 

@@ -130,6 +130,28 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, radius);
+    return;
+  }
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 export class SwarmCanvasEngine {
   private readonly host: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -158,6 +180,7 @@ export class SwarmCanvasEngine {
   private currentEventApplied = false;
 
   private rafId: number | null = null;
+  private finishTimer: number | null = null;
   private lastFrameTime = 0;
   private pausedByVisibility = false;
   private reducedMotion = false;
@@ -205,6 +228,7 @@ export class SwarmCanvasEngine {
   }
 
   public load(events: SwarmEvent[]): void {
+    this.clearFinishTimer();
     this.stopLoop();
     this.events = [...events];
     this.appliedIds.clear();
@@ -262,6 +286,7 @@ export class SwarmCanvasEngine {
   }
 
   public replay(): void {
+    this.clearFinishTimer();
     if (this.destroyed || this.events.length === 0) {
       return;
     }
@@ -294,6 +319,7 @@ export class SwarmCanvasEngine {
   }
 
   public jumpToAct(act: DashboardAct): void {
+    this.clearFinishTimer();
     if (this.destroyed) {
       return;
     }
@@ -344,16 +370,12 @@ export class SwarmCanvasEngine {
   }
 
   public instantFinish(): void {
+    this.clearFinishTimer();
     if (this.destroyed) {
       return;
     }
     this.stopLoop();
     for (const evt of this.events) {
-      const evtAct = evt.act ?? 1;
-      if (evtAct !== this.currentAct) {
-        this.currentAct = evtAct;
-        this.options.onActChange?.(evtAct);
-      }
       if (!this.appliedIds.has(evt.id)) {
         this.appliedIds.add(evt.id);
         this.options.onEventApply(evt);
@@ -369,6 +391,7 @@ export class SwarmCanvasEngine {
   }
 
   public destroy(): void {
+    this.clearFinishTimer();
     this.destroyed = true;
     this.stopLoop();
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
@@ -626,19 +649,28 @@ export class SwarmCanvasEngine {
   }
 
   private completePlayback(): void {
+    this.clearFinishTimer();
     this.currentEvent = null;
     this.playState = 'completed';
     this.activeLabel = `施工完成 · 30 代理已完成全部 ${this.events.length} 项任务`;
     this.resetCursorAssignments();
     this.emitStatus();
     // Keep soft ambient finish fade for 650ms then stop loop cleanly
-    window.setTimeout(() => {
+    this.finishTimer = window.setTimeout(() => {
+      this.finishTimer = null;
       if (this.playState === 'completed' && !this.destroyed) {
         this.pulses = [];
         this.stopLoop();
         this.clearCanvas();
       }
     }, 650);
+  }
+
+  private clearFinishTimer(): void {
+    if (this.finishTimer !== null) {
+      window.clearTimeout(this.finishTimer);
+      this.finishTimer = null;
+    }
   }
 
   private startLoop(): void {
@@ -832,8 +864,7 @@ export class SwarmCanvasEngine {
         const px = Math.min(c.x + 12, Math.max(this.width - pillW - 6, 6));
         const py = Math.min(c.y + 12, Math.max(this.height - pillH - 6, 6));
 
-        ctx.beginPath();
-        ctx.roundRect(px, py, pillW, pillH, 10);
+        drawRoundedRect(ctx, px, py, pillW, pillH, 10);
         ctx.fillStyle = c.color;
         ctx.shadowColor = 'rgba(15, 23, 42, 0.18)';
         ctx.shadowBlur = 6;

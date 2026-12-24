@@ -111,6 +111,23 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (event.type === 'DRAW_CHART') {
       const ref = chartRefs.get(event.chartId);
       if (ref) {
+        const panel = ref.card.closest<HTMLElement>('.act-panel');
+        if (panel) {
+          const panelRect = panel.getBoundingClientRect();
+          const cardRect = ref.card.getBoundingClientRect();
+          const outOfView =
+            cardRect.top < panelRect.top ||
+            cardRect.bottom > panelRect.bottom ||
+            cardRect.left < panelRect.left ||
+            cardRect.right > panelRect.right;
+          if (outOfView) {
+            ref.card.scrollIntoView({
+              block: 'nearest',
+              inline: 'nearest',
+              behavior: 'auto',
+            });
+          }
+        }
         const rect = ref.card.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
           return rect;
@@ -131,17 +148,27 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       tabBtn.classList.toggle('is-active', tabAct === act);
     }
 
-    // Ensure already-drawn charts inside the newly visible act panel render & resize
+    // Lazily render drawn charts belonging to the newly visible act panel & resize
     if (act === 2 || act === 3) {
       for (const chartId of drawnCharts) {
         const spec = chartSpecMap.get(chartId);
         const ref = chartRefs.get(chartId);
-        if (spec && ref && spec.act === act) {
+        if (spec && ref && (spec.act ?? 2) === act) {
           chartManager.renderChart(ref.canvasBox, spec, false);
         }
       }
       chartManager.resizeAll();
     }
+  }
+
+  function setInstantReadyFormula(): void {
+    if (fxPulseTimer !== null) {
+      window.clearTimeout(fxPulseTimer);
+      fxPulseTimer = null;
+    }
+    dom.fxBar.classList.remove('is-pulsing');
+    dom.fxCellRef.textContent = 'READY';
+    dom.fxFormula.textContent = `=SWARM.READY("${bundle.table.sourceName}", ${bundle.table.rows.length}行×${bundle.table.columns.length}列)`;
   }
 
   function openAnomaly(evt: FlagAnomalyEvent): void {
@@ -161,10 +188,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         const formatted = col
           ? formatCellDisplay(event.cleanedValue, col)
           : String(event.cleanedValue ?? '');
-        pulseFxBar(
-          cellRef,
-          `=CLEAN_${event.rule.toUpperCase()}("${String(event.rawValue)}") → ${formatted}`,
-        );
+        if (runMode === 'showcase') {
+          pulseFxBar(
+            cellRef,
+            `=CLEAN_${event.rule.toUpperCase()}("${String(event.rawValue)}") → ${formatted}`,
+          );
+        }
 
         const td = dom.sheetTbody.querySelector<HTMLTableCellElement>(
           `[data-cell="${key}"]`,
@@ -187,10 +216,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         const metric = metricMap.get(event.metricId);
         if (metric) {
           updateKpiCardLit(dom.kpiStrip, metric);
-          pulseFxBar(
-            'KPI',
-            `${metric.formula ?? '=AGG()'}  // ${metric.label}: ${metric.formattedValue}`,
-          );
+          if (runMode === 'showcase') {
+            pulseFxBar(
+              'KPI',
+              `${metric.formula ?? '=AGG()'}  // ${metric.label}: ${metric.formattedValue}`,
+            );
+          }
         }
         break;
       }
@@ -204,10 +235,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
         const col = columnMap.get(event.columnKey);
         const colIdx = col?.originalIndex ?? 0;
-        pulseFxBar(
-          `${columnLetter(colIdx)}${event.rowIndex + 2}`,
-          `=ANOMALY_FLAG(${columnLetter(colIdx)}${event.rowIndex + 2})  // ${event.reason}`,
-        );
+        if (runMode === 'showcase') {
+          pulseFxBar(
+            `${columnLetter(colIdx)}${event.rowIndex + 2}`,
+            `=ANOMALY_FLAG(${columnLetter(colIdx)}${event.rowIndex + 2})  // ${event.reason}`,
+          );
+        }
 
         const td = dom.sheetTbody.querySelector<HTMLTableCellElement>(
           `[data-cell="${key}"]`,
@@ -234,15 +267,18 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         if (spec && ref) {
           ref.card.classList.remove('is-pending');
           ref.card.classList.add('is-drawn');
-          pulseFxBar(
-            `ACT${spec.act ?? 2}`,
-            `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
-          );
-          chartManager.renderChart(
-            ref.canvasBox,
-            spec,
-            runMode === 'showcase',
-          );
+          const chartAct = spec.act ?? 2;
+          if (runMode === 'showcase') {
+            pulseFxBar(
+              `ACT${chartAct}`,
+              `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
+            );
+            if (chartAct === currentAct) {
+              chartManager.renderChart(ref.canvasBox, spec, true);
+            }
+          } else if (chartAct === currentAct) {
+            chartManager.renderChart(ref.canvasBox, spec, false);
+          }
         }
         break;
       }
@@ -306,6 +342,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       if (runMode === 'instant') {
         swarm.instantFinish();
         switchAct(1);
+        setInstantReadyFormula();
       } else {
         swarm.play();
       }
@@ -365,6 +402,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     const keepAct = currentAct;
     swarm.instantFinish();
     switchAct(keepAct);
+    setInstantReadyFormula();
   });
 
   for (const [act, tabBtn] of dom.sheetTabs.entries()) {

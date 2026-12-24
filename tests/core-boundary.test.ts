@@ -89,4 +89,21 @@ describe('architecture redline & core boundary guards', () => {
       ).not.toMatch(bareEchartsImport);
     }
   });
+
+  it('forbids Node built-in (node:*) imports across browser source src/', () => {
+    const srcFiles = collectTsFiles(SRC_DIR);
+    expect(srcFiles.length).toBeGreaterThan(0);
+
+    const nodeBuiltinImport =
+      /(?:\bfrom\s+|\bimport\s*\(|\brequire\s*\(|\bimport\s+)['"]node:/;
+
+    for (const filePath of srcFiles) {
+      const code = stripComments(readFileSync(filePath, 'utf8'));
+      const rel = relative(PROJECT_ROOT, filePath);
+      expect(
+        code,
+        `${rel} must not import Node built-in modules ("node:*") inside browser source`,
+      ).not.toMatch(nodeBuiltinImport);
+    }
+  });
 });
