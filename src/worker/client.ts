@@ -1,0 +1,202 @@
+/**
+ * ComputeClient: Manages background Web Worker execution with automatic
+ * singlefile / worker-less main-thread async fallback and stale-request cancellation.
+ */
+
+import type {
+  ComputeWorkerRequest,
+  ComputeWorkerResponse,
+  IngestResult,
+} from '../core/types';
+import { executeIngestRequest } from './pipeline';
+import { createComputeWorker } from './spawn-worker';
+
+interface PendingTask {
+  request: ComputeWorkerRequest;
+  resolve: (value: IngestResult | null) => void;
+  reject: (reason: Error) => void;
+}
+
+export class ComputeClient {
+  private worker: Worker | null = null;
+  private workerDisabled = false;
+  private nextRequestId = 0;
+  private latestRequestId = 0;
+  private pending = new Map<number, PendingTask>();
+
+  constructor() {
+    if (import.meta.env.MODE === 'singlefile' || typeof Worker === 'undefined') {
+      this.workerDisabled = true;
+    }
+  }
+
+  public async parseCsvBytes(
+    buffer: ArrayBuffer,
+    sourceName: string,
+  ): Promise<IngestResult | null> {
+    return this.dispatch({
+      requestId: this.allocateRequestId(),
+      type: 'csv-bytes',
+      sourceName,
+      buffer,
+    });
+  }
+
+  public async parseXlsxBytes(
+    buffer: ArrayBuffer,
+    sourceName: string,
+  ): Promise<IngestResult | null> {
+    return this.dispatch({
+      requestId: this.allocateRequestId(),
+      type: 'xlsx-bytes',
+      sourceName,
+      buffer,
+    });
+  }
+
+  public async parsePastedText(
+    text: string,
+    sourceName = '剪贴板数据.tsv',
+  ): Promise<IngestResult | null> {
+    return this.dispatch({
+      requestId: this.allocateRequestId(),
+      type: 'pasted-text',
+      sourceName,
+      text,
+    });
+  }
+
+  public destroy(): void {
+    this.latestRequestId = ++this.nextRequestId;
+    for (const task of this.pending.values()) {
+      task.resolve(null);
+    }
+    this.pending.clear();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+  }
+
+  private allocateRequestId(): number {
+    this.nextRequestId += 1;
+    this.latestRequestId = this.nextRequestId;
+
+    // Resolve any superseded in-flight tasks with null so callers discard stale results
+    for (const [id, task] of this.pending.entries()) {
+      if (id < this.latestRequestId) {
+        this.pending.delete(id);
+        task.resolve(null);
+      }
+    }
+
+    return this.latestRequestId;
+  }
+
+  private ensureWorker(): Worker | null {
+    if (this.workerDisabled) {
+      return null;
+    }
+    if (this.worker) {
+      return this.worker;
+    }
+    if (import.meta.env.MODE === 'singlefile' || typeof Worker === 'undefined') {
+      this.workerDisabled = true;
+      return null;
+    }
+
+    try {
+      const worker = createComputeWorker();
+      if (!worker) {
+        this.workerDisabled = true;
+        return null;
+      }
+
+      worker.onmessage = (event: MessageEvent<ComputeWorkerResponse>) => {
+        const msg = event.data;
+        if (!msg || typeof msg.requestId !== 'number') {
+          return;
+        }
+        const task = this.pending.get(msg.requestId);
+        if (!task) {
+          return;
+        }
+        this.pending.delete(msg.requestId);
+
+        if (msg.requestId !== this.latestRequestId) {
+          task.resolve(null);
+          return;
+        }
+
+        if (msg.ok) {
+          task.resolve(msg.result);
+        } else {
+          task.reject(new Error(msg.error));
+        }
+      };
+
+      worker.onerror = () => {
+        // Worker failed to boot or load (e.g. file:// origin): fall back seamlessly to main thread
+        this.disableWorkerAndFallbackPending();
+      };
+
+      this.worker = worker;
+      return worker;
+    } catch {
+      this.workerDisabled = true;
+      return null;
+    }
+  }
+
+  private disableWorkerAndFallbackPending(): void {
+    this.workerDisabled = true;
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+
+    const activeTasks = Array.from(this.pending.entries());
+    this.pending.clear();
+
+    for (const [id, task] of activeTasks) {
+      if (id !== this.latestRequestId) {
+        task.resolve(null);
+        continue;
+      }
+      this.runOnMainThread(task.request).then(task.resolve, task.reject);
+    }
+  }
+
+  private dispatch(request: ComputeWorkerRequest): Promise<IngestResult | null> {
+    const worker = this.ensureWorker();
+    if (!worker) {
+      return this.runOnMainThread(request);
+    }
+
+    return new Promise<IngestResult | null>((resolve, reject) => {
+      this.pending.set(request.requestId, { request, resolve, reject });
+      try {
+        worker.postMessage(request);
+      } catch {
+        this.pending.delete(request.requestId);
+        this.disableWorkerAndFallbackPending();
+        this.runOnMainThread(request).then(resolve, reject);
+      }
+    });
+  }
+
+  private async runOnMainThread(
+    request: ComputeWorkerRequest,
+  ): Promise<IngestResult | null> {
+    // Yield one macrotask so UI loading state paints smoothly before parsing
+    await new Promise<void>((r) => setTimeout(r, 0));
+    if (request.requestId !== this.latestRequestId) {
+      return null;
+    }
+    const result = await executeIngestRequest(request);
+    if (request.requestId !== this.latestRequestId) {
+      return null;
+    }
+    return result;
+  }
+}

@@ -4,7 +4,7 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M1（已完成交付与全量校验，待云端架构师审查后进入 M2）
+- **当前里程碑**：M2（已完成交付与全量校验，待云端架构师审查后进入 M3）
 - **最新更新日期**：2026-12-23
 
 ---
@@ -14,9 +14,9 @@
 | 里程碑 | 目标范围 | 状态 | 备注 |
 | --- | --- | --- | --- |
 | **M0** | 仓库协作底座 + `docs/SPEC.md` + 极简工程脚手架 + GitHub Pages CI + 冒烟单测 | ✅ 已审查通过 | 审查提出的 3 项小修已在 M1 同步落地 |
-| **M1** | 三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出 | 🟡 待审查（已完成实现与校验） | 严守边界，未越界实现 M2 解析器/Worker 或 M3 ExcelJS 导出 |
-| **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计 + Web Worker + 核心单测 | ⬜ 未开始 | 待 M1 审查通过后启动 |
-| **M3** | 炫技/极速双模式 + 微调抽屉 + 可选脱敏 AI 摘要 + 三页式带公式 `.xlsx` 导出 + 单文件构建 | ⬜ 未开始 | 依赖 M2 |
+| **M1** | 三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出 | ✅ 已审查通过 | 收口 Commit `077a819` 已通过云端架构师审查 |
+| **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | 🟡 待审查（已完成实现与校验） | 严守边界，未越界实现 M3 `.xlsx` 导出、口径微调抽屉或 AI 客户端 |
+| **M3** | 炫技/极速双模式 + 微调抽屉 + 可选脱敏 AI 摘要 + 三页式带公式 `.xlsx` 导出 + 单文件构建 | ⬜ 未开始 | 待 M2 审查通过后启动 |
 
 ---
 
@@ -50,5 +50,20 @@
   - `src/engines/charts.ts`：所有 6 类图表 Tooltip HTML 统一 `escapeHtml` 防 XSS；`ManagedChart` 追踪 `compact` 断点并在横竖屏/窄宽跨阈值时自动重绘；热力图标签增加白色描边提升深蓝高值可读性
   - `src/ui/styles.css`：`.app-shell` 改为 `height: 100vh; height: 100dvh;`（移除 `min-height: 100vh`）避免 iOS Safari 底部栏被顶出；双行粘性表头统一 `24px` 精确对齐
   - `src/core/presets.ts` & `tests/core-boundary.test.ts`：修正个人账单弹性消费占比数组公式为 `=SUM(SUMIF(C2:C19,{"餐饮美食","数码订阅","休闲娱乐"},E2:E19))/SUM(E2:E19)`，并新增 `src/**/*.ts` 禁止引入 `node:*` 内置模块守卫单测
+- [x] 云端架构师审查通过（M1 收口 Commit: `077a819`）
+
+---
+
+## M2 交付清单与验收记录
+
+- [x] 增量扩展 `src/core/types.ts`（`IngestWarning`、`IngestResult`、`ComputeWorkerRequest`、`ComputeWorkerResponse`），100% 兼容 M0/M1
+- [x] 实现 L1 通用文本与脏数据清洗引擎 `src/core/adapter.ts`（UTF-8 BOM / GB18030 自动转码、纯原生 RFC 4180 解析器自动探测 `,`/`\t`/`;`、顶部账单说明行与合并标题横幅跳过 `header_skip`、重复/空列名处理、末尾汇总行剥离、列主导类型判定与币种/百分比/日期/空白清洗留痕）
+- [x] 实现 L1 `.xlsx` 懒加载读取器 `src/core/xlsx-io.ts`（仅函数内动态 `await import('exceljs')`、选取有效单元格最多非隐藏工作表、展平合并单元格、兼容公式 `.result`/富文本/日期单元格）
+- [x] 实现 L2 自动字段画像、确定性聚合与 2 列降级引擎 `src/core/profiler.ts`（避开 ID/序号列、带 Excel 公式 KPI、标准多维 Act 2/Act 3 图表、跨层防环且边权 100% 守恒桑基图、2 列优雅降级零 `NaN`、$|x-\mu|>2\sigma$ 与 $<-10\%$ 异动归因、三幕 `SwarmEvent` 编排且 `CLEAN_CELL` 抽样上限 8 条）
+- [x] 实现 Web Worker 后台计算与单文件降级链路 `src/worker/`（`compute.worker.ts`、`pipeline.ts`、`client.ts`、`spawn-worker.ts` / `spawn-worker.singlefile.ts`），配置 `vite.config.ts` ES Worker 与 `singlefile` 零外部资产构建，内置递增 `requestId` 丢弃过期并发请求
+- [x] 完成 UI 导入入口与大表保护（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon「导入表格」按钮、全窗口 Drag & Drop 蒙层、全局 `Ctrl/Cmd+V` 剪贴板监听（输入框内放行）、20MB 文件上限、可关闭提示条、2 列降级自适应网格、Act 1 超 200 行大表 DOM 保护、以及 `prefers-reduced-motion` 自动同步 `setInstantReadyFormula()`
+- [x] 新增 3 份彻底脱敏测试样本（`tests/fixtures/dirty-ledger-gbk.csv` 真实 GB18030 编码、`ecommerce-dirty.csv`、`minimal-2col.csv`）及全面 Vitest 单测（`tests/adapter.test.ts`、`tests/profiler.test.ts`、`tests/xlsx-io.test.ts`、`tests/worker-client.test.ts`）
+- [x] 增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile` 全量校验（确认 `exceljs` 在常规构建中被拆分为按需加载 chunk）
+
 
 

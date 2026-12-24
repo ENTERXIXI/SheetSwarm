@@ -288,3 +288,49 @@ export interface PresetBundle {
   table: DataTable;
   dashboard: DashboardSpec;
 }
+
+export interface IngestWarning {
+  code: string;
+  message: string;
+}
+
+export interface IngestResult {
+  table: DataTable;
+  dashboard: DashboardSpec;
+  warnings: IngestWarning[];
+  detectedEncoding?: 'utf-8' | 'gb18030';
+  skippedHeaderRows: number;
+}
+
+export type ComputeWorkerRequest =
+  | {
+      requestId: number;
+      type: 'csv-bytes';
+      sourceName: string;
+      buffer: ArrayBuffer;
+    }
+  | {
+      requestId: number;
+      type: 'xlsx-bytes';
+      sourceName: string;
+      buffer: ArrayBuffer;
+    }
+  | {
+      requestId: number;
+      type: 'pasted-text';
+      sourceName: string;
+      text: string;
+    };
+
+export type ComputeWorkerResponse =
+  | {
+      requestId: number;
+      ok: true;
+      result: IngestResult;
+    }
+  | {
+      requestId: number;
+      ok: false;
+      error: string;
+    };
+

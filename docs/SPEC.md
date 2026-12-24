@@ -106,3 +106,29 @@
 - **`SwarmCanvasEngine`（`src/engines/swarm-canvas.ts`）**：DPR 钳制 `<= 2`，单帧 `dt <= 50ms`，切后台自动暂停，遵守 `prefers-reduced-motion`；通过 `resolveTargetRect(event)` 动态测量 `[data-cell]`、`[data-fx-bar]`、`[data-chart-id]` 实时坐标驱动 30 光标三次贝塞尔飞行与虚线选区脉冲，零写死像素坐标。
 - **三层叠放工作台（`src/ui/`）**：顶部紧凑 Ribbon 工具栏 + 中部 `workspace-body`（含 `fx` 公式栏、三幕内容面板及顶层 `pointer-events: none` 光标画布）+ 底部三页签栏（`① 经营明细表` / `② 区域洞察` / `③ 综合大屏`），支持桌面 2×2 BI 网格与手机竖横屏无溢出自适应。
 
+---
+
+## 8. M2 增量细化契约（v1.2 追加）
+
+### 8.1 增量类型契约（`src/core/types.ts`）
+- 在 100% 向后兼容 M0/M1 契约的基础上增量补充：
+  - `IngestWarning`（`{ code, message }`）：统一表达编码回退、表头跳行、汇总行剥离、工作表自动选取、2 列降级等非阻塞提示；
+  - `IngestResult`（`{ table, dashboard, warnings, detectedEncoding?, skippedHeaderRows }`）：L1 + L2 全管线统一交付产物；
+  - `ComputeWorkerRequest` / `ComputeWorkerResponse`：支持 `csv-bytes`、`xlsx-bytes`、`pasted-text` 三类请求并强制携带递增 `requestId` 与 `sourceName`。
+
+### 8.2 L1 通用解析与懒加载读取（`src/core/adapter.ts` & `src/core/xlsx-io.ts`）
+- **编码与分隔符解析**：`decodeTextBuffer()` 自动剥离 UTF-8 BOM，优先 `TextDecoder('utf-8', { fatal: true })`，失败则无乱码回退 `gb18030`；`parseDelimitedText()` 为纯原生 RFC 4180 解析器，自动探测 `,` / `\t` / `;`，完整支持引号包裹、单元格内换行与 `""` 转义。
+- **脏数据清洗与审计留痕**：`buildTableFromMatrix()` 自动探测并跳过账单说明行、分隔线与横向合并标题行（记入 `auditLogs` 的 `header_skip`），自动补齐空列名、去重重复列名、剥离末尾“合计/总计/小计”行防止 KPI 重复累加；逐列采样推断 `currency` / `percent` / `date` / `number` / `boolean` / `string`，确定性清洗币种符号、千分位、括号负数、全角符号、多格式日期（含 `Date` 对象）与首尾空白，并记录 `CleanAuditEntry`。
+- **`.xlsx` 懒加载**：`parseXlsxBuffer()` 仅在函数体内执行动态 `await import('exceljs')`（构建期独立拆 chunk，首屏入口零打入）；自动选取有效单元格最多的非隐藏工作表，展平合并单元格，并兼容公式 `.result`、富文本 `.richText` 与日期单元格。
+
+### 8.3 L2 确定性画像、防环桑基与 2 列优雅降级（`src/core/profiler.ts`）
+- `buildDashboardFromTable()` 自动计算全列 `ColumnProfile`，避开纯 ID / 序号列识别主次指标、日期轴与低基数维度（`uniqueCount` 2~30 优先），生成带合法 Excel 公式的 KPI 与 Act 2 / Act 3 BI 图表。
+- **防环守恒桑基**：跨层同名节点自动追加层前缀消除成环风险，底层采用整型分（cents）汇总确保层间边权与中间节点出入流 100% 守恒。
+- **2 列极简降级**：当表格仅 2 列或仅有 1 维度 + 1 指标时自动标记 `degradedTwoColumnMode: true`，收敛为 KPI + 占比环形图 + 分布柱图 + Top 排行条形图，绝不产出空图或 `NaN`。
+- **确定性异动与节奏控制**：基于主指标 $|x - \mu| > 2\sigma$ 或百分比列 $< -10\%$ 最多提取 3 条中文归因 `FLAG_ANOMALY`；`CLEAN_CELL` 演出事件最多抽样 8 条确保大表节奏紧凑。
+
+### 8.4 Web Worker 后台管线与导入交互（`src/worker/` & `src/ui/`）
+- `ComputeClient` 在常规 Web 构建中使用 ES Module Web Worker（`vite.config.ts` 配置 `worker.format = 'es'`）后台执行，防止阻塞 60fps 光标；在 `singlefile` 离线构建或 Worker 不可用/初始化失败时自动回退至主线程异步执行，并通过递增 `requestId` 自动丢弃过期并发结果。
+- 工作台统一采用 `hydrateDataset()` 驱动预设与用户导入数据，支持 Ribbon 按钮选文件、全窗口 Drag & Drop、全局 `Ctrl/Cmd+V` 剪贴板粘贴（输入框内放行）、20MB 单文件上限保护、可关闭提示条、2 列降级自适应网格，以及 Act 1 超 200 行大表 DOM 保护（渲染前 200 行 + 命中事件行，全量参与确定性计算）。
+
+

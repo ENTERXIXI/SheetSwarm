@@ -48,11 +48,19 @@ export const ICONS = {
       'M12 9v4m0 4h.01M10.3 3.9L1.8 18.5A2 2 0 0 0 3.5 21.5h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
     ),
   close: () => createIcon('M18 6L6 18M6 6l12 12'),
+  upload: () =>
+    createIcon(
+      'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
+    ),
 };
+
+export type BannerTone = 'info' | 'warn' | 'error';
 
 export interface WorkspaceDom {
   shell: HTMLElement;
   presetSelect: HTMLSelectElement;
+  importBtn: HTMLButtonElement;
+  fileInput: HTMLInputElement;
   replayBtn: HTMLButtonElement;
   togglePlayBtn: HTMLButtonElement;
   speedButtons: Map<SwarmSpeed, HTMLButtonElement>;
@@ -65,10 +73,16 @@ export interface WorkspaceDom {
   fxCellRef: HTMLElement;
   fxFormula: HTMLElement;
   fxMeta: HTMLElement;
+  ingestBanner: HTMLElement;
+  ingestBannerBadge: HTMLElement;
+  ingestBannerText: HTMLElement;
+  ingestBannerCloseBtn: HTMLButtonElement;
+  dropOverlay: HTMLElement;
   stageShell: HTMLElement;
   overlayHost: HTMLElement;
   actPanels: Map<DashboardAct, HTMLElement>;
   kpiStrip: HTMLElement;
+  sheetTruncationBar: HTMLElement;
   sheetScrollWrap: HTMLElement;
   sheetThead: HTMLTableSectionElement;
   sheetTbody: HTMLTableSectionElement;
@@ -161,7 +175,23 @@ export function createWorkspaceDom(
     presetSelect.appendChild(opt);
   }
 
-  ribbonLeft.append(brandGroup, presetSelect);
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'btn btn-import';
+  importBtn.title = '支持导入 .csv / .tsv / .txt / .xlsx，也可直接拖拽或 Ctrl+V 粘贴';
+  importBtn.append(ICONS.upload(), document.createTextNode('导入表格'));
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.csv,.tsv,.txt,.xlsx';
+  fileInput.className = 'sr-file-input';
+  fileInput.setAttribute('aria-label', '选择要导入的表格文件');
+
+  const importHint = document.createElement('span');
+  importHint.className = 'import-hint';
+  importHint.textContent = '拖拽 / Ctrl+V';
+
+  ribbonLeft.append(brandGroup, presetSelect, importBtn, fileInput, importHint);
 
   const ribbonControls = document.createElement('div');
   ribbonControls.className = 'ribbon-controls';
@@ -251,6 +281,31 @@ export function createWorkspaceDom(
 
   fxBar.append(fxCellRef, fxIcon, fxFormula, fxMeta);
 
+  // ---------------- Non-Blocking Ingest Notice Banner ----------------
+  const ingestBanner = document.createElement('div');
+  ingestBanner.className = 'ingest-banner';
+  ingestBanner.setAttribute('role', 'status');
+  ingestBanner.setAttribute('aria-live', 'polite');
+
+  const ingestBannerContent = document.createElement('div');
+  ingestBannerContent.className = 'ingest-banner-content';
+
+  const ingestBannerBadge = document.createElement('span');
+  ingestBannerBadge.className = 'ingest-banner-badge';
+
+  const ingestBannerText = document.createElement('span');
+  ingestBannerText.className = 'ingest-banner-text';
+
+  ingestBannerContent.append(ingestBannerBadge, ingestBannerText);
+
+  const ingestBannerCloseBtn = document.createElement('button');
+  ingestBannerCloseBtn.type = 'button';
+  ingestBannerCloseBtn.className = 'ingest-banner-close';
+  ingestBannerCloseBtn.setAttribute('aria-label', '关闭提示条');
+  ingestBannerCloseBtn.appendChild(ICONS.close());
+
+  ingestBanner.append(ingestBannerContent, ingestBannerCloseBtn);
+
   // ---------------- Stage Shell ----------------
   const stageShell = document.createElement('main');
   stageShell.className = 'stage-shell';
@@ -268,6 +323,9 @@ export function createWorkspaceDom(
 
   const sheetCard = document.createElement('div');
   sheetCard.className = 'sheet-card';
+
+  const sheetTruncationBar = document.createElement('div');
+  sheetTruncationBar.className = 'sheet-truncation-bar';
 
   const sheetScrollWrap = document.createElement('div');
   sheetScrollWrap.className = 'sheet-scroll-wrap';
@@ -305,7 +363,7 @@ export function createWorkspaceDom(
   anomalyTabs.className = 'anomaly-tabs';
 
   anomalyPopover.append(anomalyHeader, anomalyBody, anomalyTabs);
-  sheetCard.append(sheetScrollWrap, anomalyPopover);
+  sheetCard.append(sheetTruncationBar, sheetScrollWrap, anomalyPopover);
   act1Panel.append(kpiStrip, sheetCard);
   actPanels.set(1, act1Panel);
 
@@ -339,7 +397,31 @@ export function createWorkspaceDom(
 
   const workspaceBody = document.createElement('div');
   workspaceBody.className = 'workspace-body';
-  workspaceBody.append(fxBar, stageShell, overlayHost);
+  workspaceBody.append(fxBar, ingestBanner, stageShell, overlayHost);
+
+  // ---------------- Full-Workspace Drag & Drop Overlay ----------------
+  const dropOverlay = document.createElement('div');
+  dropOverlay.className = 'drop-overlay';
+  dropOverlay.setAttribute('aria-hidden', 'true');
+
+  const dropCard = document.createElement('div');
+  dropCard.className = 'drop-overlay-card';
+
+  const dropIcon = document.createElement('div');
+  dropIcon.className = 'drop-overlay-icon';
+  dropIcon.appendChild(ICONS.upload());
+
+  const dropTitle = document.createElement('h2');
+  dropTitle.className = 'drop-overlay-title';
+  dropTitle.textContent = '松开鼠标，立即启动 30 光标本地解析';
+
+  const dropSub = document.createElement('p');
+  dropSub.className = 'drop-overlay-sub';
+  dropSub.textContent =
+    '支持 .csv / .tsv / .txt / .xlsx（自动探测 GB18030、跳过账单说明行，单文件上限 20MB，100% 本地不上传）';
+
+  dropCard.append(dropIcon, dropTitle, dropSub);
+  dropOverlay.appendChild(dropCard);
 
   // ---------------- Bottom Sheet Tabs ----------------
   const sheetTabsBar = document.createElement('footer');
@@ -370,12 +452,14 @@ export function createWorkspaceDom(
 
   sheetTabsBar.append(tabsList, footerMeta);
 
-  shell.append(ribbon, workspaceBody, sheetTabsBar);
+  shell.append(ribbon, workspaceBody, sheetTabsBar, dropOverlay);
   root.appendChild(shell);
 
   return {
     shell,
     presetSelect,
+    importBtn,
+    fileInput,
     replayBtn,
     togglePlayBtn,
     speedButtons,
@@ -388,10 +472,16 @@ export function createWorkspaceDom(
     fxCellRef,
     fxFormula,
     fxMeta,
+    ingestBanner,
+    ingestBannerBadge,
+    ingestBannerText,
+    ingestBannerCloseBtn,
+    dropOverlay,
     stageShell,
     overlayHost,
     actPanels,
     kpiStrip,
+    sheetTruncationBar,
     sheetScrollWrap,
     sheetThead,
     sheetTbody,
@@ -480,18 +570,31 @@ export function updateKpiCardLit(
   }
 }
 
+export const MAX_SHEET_PREVIEW_ROWS = 200;
+
+export interface SheetRenderSummary {
+  shownRowCount: number;
+  totalRowCount: number;
+  isTruncated: boolean;
+}
+
 export function renderSheetTable(
   thead: HTMLTableSectionElement,
   tbody: HTMLTableSectionElement,
   table: DataTable,
   cleanedKeys: Set<string>,
   anomalyMap: Map<string, FlagAnomalyEvent>,
-): void {
+  highlightRowIndices?: Set<number>,
+  scheduledCleanKeys?: Set<string>,
+): SheetRenderSummary {
   thead.innerHTML = '';
   tbody.innerHTML = '';
 
   const auditByCell = new Map<string, CleanAuditEntry>();
   for (const log of table.auditLogs) {
+    if (log.rule === 'header_skip') {
+      continue;
+    }
     auditByCell.set(`${log.rowIndex}:${log.columnKey}`, log);
   }
 
@@ -531,8 +634,42 @@ export function renderSheetTable(
   }
   thead.appendChild(labelTr);
 
-  // Data rows
-  table.rows.forEach((row, rowIdx) => {
+  // Large-table DOM protection: render first 200 rows + all rows hit by CLEAN_CELL / FLAG_ANOMALY events
+  const totalRowCount = table.rows.length;
+  const isTruncated = totalRowCount > MAX_SHEET_PREVIEW_ROWS;
+  let visibleRowIndices: number[];
+
+  if (!isTruncated) {
+    visibleRowIndices = Array.from({ length: totalRowCount }, (_, i) => i);
+  } else {
+    const indexSet = new Set<number>();
+    for (let i = 0; i < MAX_SHEET_PREVIEW_ROWS; i++) {
+      indexSet.add(i);
+    }
+    if (highlightRowIndices) {
+      for (const idx of highlightRowIndices) {
+        if (idx >= 0 && idx < totalRowCount) {
+          indexSet.add(idx);
+        }
+      }
+    }
+    visibleRowIndices = Array.from(indexSet).sort((a, b) => a - b);
+  }
+
+  let prevRowIdx = -1;
+  for (const rowIdx of visibleRowIndices) {
+    if (prevRowIdx >= 0 && rowIdx > prevRowIdx + 1) {
+      const skipped = rowIdx - prevRowIdx - 1;
+      const gapTr = document.createElement('tr');
+      gapTr.className = 'sheet-gap-row';
+      const gapTd = document.createElement('td');
+      gapTd.colSpan = table.columns.length + 1;
+      gapTd.textContent = `… 已折叠中间 ${skipped.toLocaleString('en-US')} 行（全量 ${totalRowCount.toLocaleString('en-US')} 行已参与确定性计算） …`;
+      gapTr.appendChild(gapTd);
+      tbody.appendChild(gapTr);
+    }
+
+    const row = table.rows[rowIdx];
     const tr = document.createElement('tr');
 
     const rowNumTd = document.createElement('td');
@@ -557,7 +694,10 @@ export function renderSheetTable(
       }
 
       const audit = auditByCell.get(cellKey);
-      const isCleaned = cleanedKeys.has(cellKey);
+      const isPendingSwarmClean =
+        audit !== undefined &&
+        (!scheduledCleanKeys || scheduledCleanKeys.has(cellKey));
+      const isCleaned = cleanedKeys.has(cellKey) || (audit !== undefined && !isPendingSwarmClean);
       const anomaly = anomalyMap.get(cellKey);
 
       populateCellContent(td, row[col.key], col, audit, isCleaned, anomaly);
@@ -565,7 +705,25 @@ export function renderSheetTable(
     }
 
     tbody.appendChild(tr);
-  });
+    prevRowIdx = rowIdx;
+  }
+
+  if (isTruncated && prevRowIdx < totalRowCount - 1) {
+    const remaining = totalRowCount - 1 - prevRowIdx;
+    const tailTr = document.createElement('tr');
+    tailTr.className = 'sheet-gap-row';
+    const tailTd = document.createElement('td');
+    tailTd.colSpan = table.columns.length + 1;
+    tailTd.textContent = `… 其余 ${remaining.toLocaleString('en-US')} 行已折叠以保持 60fps 流畅渲染，全量数据已参与汇总与图表计算 …`;
+    tailTr.appendChild(tailTd);
+    tbody.appendChild(tailTr);
+  }
+
+  return {
+    shownRowCount: visibleRowIndices.length,
+    totalRowCount,
+    isTruncated,
+  };
 }
 
 export function populateCellContent(
@@ -619,6 +777,11 @@ export function renderBiGrid(
   charts: ChartSpec[],
 ): Map<string, { card: HTMLElement; canvasBox: HTMLElement }> {
   container.innerHTML = '';
+  container.classList.remove('is-count-1', 'is-count-2', 'is-count-3');
+  if (charts.length === 1 || charts.length === 2 || charts.length === 3) {
+    container.classList.add(`is-count-${charts.length}`);
+  }
+
   const map = new Map<string, { card: HTMLElement; canvasBox: HTMLElement }>();
 
   for (const spec of charts) {
@@ -700,3 +863,40 @@ export function updateTogglePlayButton(
     btn.append(ICONS.pause(), document.createTextNode('暂停'));
   }
 }
+
+export function showIngestBanner(
+  dom: WorkspaceDom,
+  tone: BannerTone,
+  badge: string,
+  message: string,
+): void {
+  dom.ingestBanner.classList.remove('is-info', 'is-warn', 'is-error');
+  dom.ingestBanner.classList.add('is-open', `is-${tone}`);
+  dom.ingestBannerBadge.textContent = badge;
+  dom.ingestBannerText.textContent = message;
+}
+
+export function hideIngestBanner(dom: WorkspaceDom): void {
+  dom.ingestBanner.classList.remove('is-open', 'is-info', 'is-warn', 'is-error');
+}
+
+export function setCustomPresetOption(
+  select: HTMLSelectElement,
+  sourceName: string | null,
+): void {
+  const existing = select.querySelector<HTMLOptionElement>(
+    'option[value="__custom__"]',
+  );
+  if (!sourceName) {
+    existing?.remove();
+    return;
+  }
+  const opt = existing ?? document.createElement('option');
+  opt.value = '__custom__';
+  opt.textContent = `导入：${sourceName}`;
+  if (!existing) {
+    select.insertBefore(opt, select.firstChild);
+  }
+  select.value = '__custom__';
+}
+

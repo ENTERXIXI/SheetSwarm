@@ -4,9 +4,11 @@ import type {
   CleanAuditEntry,
   ColumnMeta,
   DashboardAct,
+  DashboardSpec,
+  DataTable,
   FlagAnomalyEvent,
+  IngestResult,
   MetricSummary,
-  PresetBundle,
   PresetId,
   SwarmEvent,
 } from '../core/types';
@@ -16,15 +18,19 @@ import {
   type SwarmSpeed,
   type SwarmStatus,
 } from '../engines/swarm-canvas';
+import { ComputeClient } from '../worker/client';
 import {
   columnLetter,
   createWorkspaceDom,
   formatCellDisplay,
+  hideIngestBanner,
   populateCellContent,
   renderAnomalyPopover,
   renderBiGrid,
   renderKpiStrip,
   renderSheetTable,
+  setCustomPresetOption,
+  showIngestBanner,
   updateKpiCardLit,
   updateTogglePlayButton,
   type WorkspaceDom,
@@ -32,22 +38,68 @@ import {
 
 type RunMode = 'showcase' | 'instant';
 
+const MAX_IMPORT_BYTES = 20 * 1024 * 1024; // 20MB
+const SUPPORTED_TEXT_EXTS = new Set(['csv', 'tsv', 'txt']);
+const SUPPORTED_XLSX_EXTS = new Set(['xlsx']);
+
 export interface SheetSwarmAppHandle {
   destroy: () => void;
+}
+
+function escapeAttrValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function getFileExtension(filename: string): string {
+  const parts = filename.toLowerCase().split('.');
+  return parts.length > 1 ? parts[parts.length - 1] : '';
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  if (!el) {
+    return false;
+  }
+  if (el.isContentEditable) {
+    return true;
+  }
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return Boolean(el.closest('input, textarea, select, [contenteditable="true"]'));
+}
+
+function looksLikeTabularPaste(text: string): boolean {
+  const lines = text
+    .split(/\r\n|\n|\r/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length < 2) {
+    return false;
+  }
+  return lines.some((l) => l.includes('\t') || l.includes(',') || l.includes(';'));
 }
 
 export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   const allPresets = listPresetBundles();
   let currentPresetId: PresetId = 'ecommerce';
-  let bundle: PresetBundle = getPresetBundle(currentPresetId);
+  const initialBundle = getPresetBundle(currentPresetId);
+
+  let currentTable: DataTable = initialBundle.table;
+  let currentDashboard: DashboardSpec = initialBundle.dashboard;
+  let currentMetaLabel = '确定性算术校验';
+
   let runMode: RunMode = 'showcase';
   let currentAct: DashboardAct = 1;
   let speed: SwarmSpeed = 1;
+  let dragDepth = 0;
 
   const dom: WorkspaceDom = createWorkspaceDom(root, allPresets, currentPresetId);
   const chartManager = new ChartManager();
+  const computeClient = new ComputeClient();
 
-  // Per-preset live state
+  // Per-dataset live state
   let chartRefs = new Map<string, { card: HTMLElement; canvasBox: HTMLElement }>();
   let chartSpecMap = new Map<string, ChartSpec>();
   let metricMap = new Map<string, MetricSummary>();
@@ -84,10 +136,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }, 360);
   }
 
+  function queryCellElement(cellKey: string): HTMLTableCellElement | null {
+    const selector = `[data-cell="${escapeAttrValue(cellKey)}"]`;
+    return dom.sheetTbody.querySelector<HTMLTableCellElement>(selector);
+  }
+
   function resolveTargetRect(event: SwarmEvent): DOMRect | null {
     if (event.type === 'CLEAN_CELL' || event.type === 'FLAG_ANOMALY') {
-      const selector = `[data-cell="${event.rowIndex}:${event.columnKey}"]`;
-      const cell = dom.sheetTbody.querySelector<HTMLElement>(selector);
+      const cell = queryCellElement(`${event.rowIndex}:${event.columnKey}`);
       if (cell) {
         const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
         const cellRect = cell.getBoundingClientRect();
@@ -168,7 +224,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
     dom.fxBar.classList.remove('is-pulsing');
     dom.fxCellRef.textContent = 'READY';
-    dom.fxFormula.textContent = `=SWARM.READY("${bundle.table.sourceName}", ${bundle.table.rows.length}行×${bundle.table.columns.length}列)`;
+    dom.fxFormula.textContent = `=SWARM.READY("${currentTable.sourceName}", ${currentTable.rows.length}行×${currentTable.columns.length}列)`;
   }
 
   function openAnomaly(evt: FlagAnomalyEvent): void {
@@ -188,16 +244,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         const formatted = col
           ? formatCellDisplay(event.cleanedValue, col)
           : String(event.cleanedValue ?? '');
-        if (runMode === 'showcase') {
+        if (runMode === 'showcase' && !swarm.isReducedMotion()) {
           pulseFxBar(
             cellRef,
             `=CLEAN_${event.rule.toUpperCase()}("${String(event.rawValue)}") → ${formatted}`,
           );
         }
 
-        const td = dom.sheetTbody.querySelector<HTMLTableCellElement>(
-          `[data-cell="${key}"]`,
-        );
+        const td = queryCellElement(key);
         if (td && col) {
           populateCellContent(
             td,
@@ -216,7 +270,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         const metric = metricMap.get(event.metricId);
         if (metric) {
           updateKpiCardLit(dom.kpiStrip, metric);
-          if (runMode === 'showcase') {
+          if (runMode === 'showcase' && !swarm.isReducedMotion()) {
             pulseFxBar(
               'KPI',
               `${metric.formula ?? '=AGG()'}  // ${metric.label}: ${metric.formattedValue}`,
@@ -235,20 +289,18 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
         const col = columnMap.get(event.columnKey);
         const colIdx = col?.originalIndex ?? 0;
-        if (runMode === 'showcase') {
+        if (runMode === 'showcase' && !swarm.isReducedMotion()) {
           pulseFxBar(
             `${columnLetter(colIdx)}${event.rowIndex + 2}`,
             `=ANOMALY_FLAG(${columnLetter(colIdx)}${event.rowIndex + 2})  // ${event.reason}`,
           );
         }
 
-        const td = dom.sheetTbody.querySelector<HTMLTableCellElement>(
-          `[data-cell="${key}"]`,
-        );
+        const td = queryCellElement(key);
         if (td && col) {
           populateCellContent(
             td,
-            bundle.table.rows[event.rowIndex]?.[event.columnKey] ?? event.value,
+            currentTable.rows[event.rowIndex]?.[event.columnKey] ?? event.value,
             col,
             auditMap.get(key),
             cleanedCells.has(key),
@@ -268,7 +320,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
           ref.card.classList.remove('is-pending');
           ref.card.classList.add('is-drawn');
           const chartAct = spec.act ?? 2;
-          if (runMode === 'showcase') {
+          if (runMode === 'showcase' && !swarm.isReducedMotion()) {
             pulseFxBar(
               `ACT${chartAct}`,
               `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
@@ -293,11 +345,24 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     dom.statusPill.classList.toggle('is-paused', status.state === 'paused');
 
     updateTogglePlayButton(dom.togglePlayBtn, status.state === 'paused');
+
+    if (
+      status.state === 'completed' &&
+      (runMode === 'instant' || swarm.isReducedMotion())
+    ) {
+      setInstantReadyFormula();
+    }
   }
 
-  function hydratePreset(presetId: PresetId, startImmediately: boolean): void {
-    currentPresetId = presetId;
-    bundle = getPresetBundle(presetId);
+  function hydrateDataset(
+    table: DataTable,
+    dashboard: DashboardSpec,
+    metaLabel = '确定性算术校验',
+    startImmediately = true,
+  ): void {
+    currentTable = table;
+    currentDashboard = dashboard;
+    currentMetaLabel = metaLabel;
 
     chartManager.disposeAll();
     cleanedCells.clear();
@@ -307,39 +372,64 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     flaggedAnomalyList.length = 0;
     activeAnomaly = null;
 
-    chartSpecMap = new Map(bundle.dashboard.charts.map((c) => [c.id, c]));
-    metricMap = new Map(bundle.dashboard.metrics.map((m) => [m.id, m]));
-    columnMap = new Map(bundle.table.columns.map((c) => [c.key, c]));
+    chartSpecMap = new Map(dashboard.charts.map((c) => [c.id, c]));
+    metricMap = new Map(dashboard.metrics.map((m) => [m.id, m]));
+    columnMap = new Map(table.columns.map((c) => [c.key, c]));
     auditMap = new Map(
-      bundle.table.auditLogs.map((a) => [`${a.rowIndex}:${a.columnKey}`, a]),
+      table.auditLogs
+        .filter((a) => a.rule !== 'header_skip')
+        .map((a) => [`${a.rowIndex}:${a.columnKey}`, a]),
     );
 
-    renderKpiStrip(dom.kpiStrip, bundle.dashboard.metrics, litMetrics);
-    renderSheetTable(
+    const highlightRowIndices = new Set<number>();
+    const scheduledCleanKeys = new Set<string>();
+    for (const evt of dashboard.events) {
+      if (evt.type === 'CLEAN_CELL') {
+        highlightRowIndices.add(evt.rowIndex);
+        scheduledCleanKeys.add(`${evt.rowIndex}:${evt.columnKey}`);
+      } else if (evt.type === 'FLAG_ANOMALY') {
+        highlightRowIndices.add(evt.rowIndex);
+      }
+    }
+
+    renderKpiStrip(dom.kpiStrip, dashboard.metrics, litMetrics);
+    const renderSummary = renderSheetTable(
       dom.sheetThead,
       dom.sheetTbody,
-      bundle.table,
+      table,
       cleanedCells,
       flaggedAnomalies,
+      highlightRowIndices,
+      scheduledCleanKeys,
     );
     renderAnomalyPopover(dom, null, [], openAnomaly);
 
-    const act2Charts = bundle.dashboard.charts.filter((c) => c.act === 2);
-    const act3Charts = bundle.dashboard.charts.filter((c) => c.act === 3);
+    if (renderSummary.isTruncated) {
+      const truncationText = `大表 DOM 保护已启用：已展示 ${renderSummary.shownRowCount} 代表性行 / 共 ${renderSummary.totalRowCount.toLocaleString('en-US')} 行，全量已参与确定性计算`;
+      dom.sheetTruncationBar.textContent = truncationText;
+      dom.sheetTruncationBar.classList.add('is-visible');
+      dom.footerMeta.textContent = `${table.sourceName} · 已展示 ${renderSummary.shownRowCount} 行 / 共 ${renderSummary.totalRowCount.toLocaleString('en-US')} 行（全量参与计算） · ${metaLabel}`;
+    } else {
+      dom.sheetTruncationBar.textContent = '';
+      dom.sheetTruncationBar.classList.remove('is-visible');
+      dom.footerMeta.textContent = `${table.sourceName} · ${table.rows.length} 行 × ${table.columns.length} 列 · ${metaLabel}`;
+    }
+
+    const act2Charts = dashboard.charts.filter((c) => (c.act ?? 2) === 2);
+    const act3Charts = dashboard.charts.filter((c) => c.act === 3);
     const refs2 = renderBiGrid(dom.act2Grid, act2Charts);
     const refs3 = renderBiGrid(dom.act3Grid, act3Charts);
     chartRefs = new Map([...refs2.entries(), ...refs3.entries()]);
 
-    dom.footerMeta.textContent = `${bundle.table.sourceName} · ${bundle.table.rows.length} 行 × ${bundle.table.columns.length} 列 · 确定性算术校验`;
     dom.fxCellRef.textContent = 'A1';
-    dom.fxFormula.textContent = `=SWARM.LOAD("${bundle.table.sourceName}")`;
+    dom.fxFormula.textContent = `=SWARM.LOAD("${table.sourceName}")`;
 
     switchAct(1);
-    swarm.load(bundle.dashboard.events);
+    swarm.load(dashboard.events);
     swarm.setSpeed(speed);
 
     if (startImmediately) {
-      if (runMode === 'instant') {
+      if (runMode === 'instant' || swarm.isReducedMotion()) {
         swarm.instantFinish();
         switchAct(1);
         setInstantReadyFormula();
@@ -349,17 +439,195 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
   }
 
+  function loadPreset(presetId: PresetId, startImmediately = true): void {
+    currentPresetId = presetId;
+    setCustomPresetOption(dom.presetSelect, null);
+    dom.presetSelect.value = presetId;
+    hideIngestBanner(dom);
+
+    const preset = getPresetBundle(presetId);
+    hydrateDataset(preset.table, preset.dashboard, '内置确定性预设', startImmediately);
+  }
+
+  function presentIngestResult(result: IngestResult): void {
+    const parts: string[] = [];
+    if (result.detectedEncoding === 'gb18030') {
+      parts.push('编码：GB18030 自动转码');
+    } else if (result.detectedEncoding === 'utf-8') {
+      parts.push('编码：UTF-8');
+    }
+    if (result.skippedHeaderRows > 0) {
+      parts.push(`已跳过顶部 ${result.skippedHeaderRows} 行表头说明`);
+    }
+    const cleanCount = result.table.auditLogs.filter(
+      (l) => l.rule !== 'header_skip',
+    ).length;
+    if (cleanCount > 0) {
+      parts.push(`清洗校准 ${cleanCount} 处脏单元格`);
+    }
+    if (result.dashboard.degradedTwoColumnMode) {
+      parts.push('已启用 2 列极简看板优雅降级');
+    }
+
+    const summaryWarnings = result.warnings.filter(
+      (w) => w.code === 'SUMMARY_ROW_STRIPPED' || w.code === 'XLSX_SHEET_SELECTED',
+    );
+    for (const w of summaryWarnings) {
+      parts.push(w.message);
+    }
+
+    const hasNotice =
+      result.detectedEncoding === 'gb18030' ||
+      result.skippedHeaderRows > 0 ||
+      result.dashboard.degradedTwoColumnMode ||
+      result.warnings.length > 0;
+
+    if (hasNotice) {
+      const tone =
+        result.dashboard.degradedTwoColumnMode || result.skippedHeaderRows > 0
+          ? 'warn'
+          : 'info';
+      const badge = result.dashboard.degradedTwoColumnMode
+        ? '2 列降级适配'
+        : result.detectedEncoding === 'gb18030'
+          ? 'GB18030 转码'
+          : '导入完成';
+      showIngestBanner(
+        dom,
+        tone,
+        badge,
+        `已解析「${result.table.sourceName}」（${result.table.rows.length} 行 × ${result.table.columns.length} 列）· ${parts.join('；')}`,
+      );
+    } else {
+      showIngestBanner(
+        dom,
+        'info',
+        '导入成功',
+        `已解析「${result.table.sourceName}」（${result.table.rows.length} 行 × ${result.table.columns.length} 列），100% 本地确定性计算完成。`,
+      );
+    }
+
+    const metaBits: string[] = [];
+    if (result.detectedEncoding === 'gb18030') {
+      metaBits.push('GB18030');
+    }
+    if (result.dashboard.degradedTwoColumnMode) {
+      metaBits.push('2列自适应模式');
+    }
+    metaBits.push('本地 Worker 计算');
+
+    setCustomPresetOption(dom.presetSelect, result.table.sourceName);
+    hydrateDataset(result.table, result.dashboard, metaBits.join(' · '), true);
+  }
+
+  async function ingestFile(file: File): Promise<void> {
+    if (file.size > MAX_IMPORT_BYTES) {
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      showIngestBanner(
+        dom,
+        'error',
+        '文件超限',
+        `「${file.name}」大小为 ${mb} MB，超出 20 MB 单文件上限，请拆分后导入。`,
+      );
+      return;
+    }
+
+    const ext = getFileExtension(file.name);
+    const isText = SUPPORTED_TEXT_EXTS.has(ext);
+    const isXlsx = SUPPORTED_XLSX_EXTS.has(ext);
+
+    if (!isText && !isXlsx) {
+      showIngestBanner(
+        dom,
+        'error',
+        '不支持的格式',
+        `暂不支持「${file.name}」（.${ext || '未知'}），请导入 .csv / .tsv / .txt / .xlsx 表格文件，或直接 Ctrl/Cmd+V 粘贴表格。`,
+      );
+      return;
+    }
+
+    dom.statusText.textContent = `正在后台解析 ${file.name}…`;
+    dom.fxCellRef.textContent = 'LOAD';
+    dom.fxFormula.textContent = `=SWARM.IMPORT("${file.name}")`;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const result = isXlsx
+        ? await computeClient.parseXlsxBytes(buffer, file.name)
+        : await computeClient.parseCsvBytes(buffer, file.name);
+
+      if (!result) {
+        return; // Discarded stale concurrent request
+      }
+      presentIngestResult(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : '文件解析失败，请检查表格格式后重试。';
+      showIngestBanner(dom, 'error', '解析失败', `${file.name}：${msg}`);
+      dom.statusText.textContent = '导入解析失败 · 已保留当前看板';
+    }
+  }
+
+  async function ingestPastedText(text: string): Promise<void> {
+    const byteSize = new TextEncoder().encode(text).byteLength;
+    if (byteSize > MAX_IMPORT_BYTES) {
+      showIngestBanner(
+        dom,
+        'error',
+        '剪贴板超限',
+        '粘贴内容超过 20 MB 上限，请减少行数后重试。',
+      );
+      return;
+    }
+
+    dom.statusText.textContent = '正在后台解析剪贴板表格…';
+    dom.fxCellRef.textContent = 'PASTE';
+    dom.fxFormula.textContent = '=SWARM.PASTE("剪贴板数据.tsv")';
+
+    try {
+      const result = await computeClient.parsePastedText(text, '剪贴板数据.tsv');
+      if (!result) {
+        return;
+      }
+      presentIngestResult(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : '剪贴板数据解析失败，请确认粘贴了有效表格。';
+      showIngestBanner(dom, 'error', '粘贴解析失败', msg);
+      dom.statusText.textContent = '粘贴解析失败 · 已保留当前看板';
+    }
+  }
+
   // ---------------- Event Bindings ----------------
   dom.presetSelect.addEventListener('change', () => {
-    const nextId = dom.presetSelect.value as PresetId;
-    hydratePreset(nextId, true);
+    const val = dom.presetSelect.value;
+    if (val === '__custom__') {
+      return;
+    }
+    loadPreset(val as PresetId, true);
+  });
+
+  dom.importBtn.addEventListener('click', () => {
+    dom.fileInput.click();
+  });
+
+  dom.fileInput.addEventListener('change', () => {
+    const file = dom.fileInput.files?.[0];
+    dom.fileInput.value = '';
+    if (file) {
+      void ingestFile(file);
+    }
+  });
+
+  dom.ingestBannerCloseBtn.addEventListener('click', () => {
+    hideIngestBanner(dom);
   });
 
   dom.replayBtn.addEventListener('click', () => {
     runMode = 'showcase';
     dom.modeShowcaseBtn.classList.add('is-active');
     dom.modeInstantBtn.classList.remove('is-active');
-    hydratePreset(currentPresetId, true);
+    hydrateDataset(currentTable, currentDashboard, currentMetaLabel, true);
   });
 
   dom.togglePlayBtn.addEventListener('click', () => {
@@ -371,7 +639,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       runMode = 'showcase';
       dom.modeShowcaseBtn.classList.add('is-active');
       dom.modeInstantBtn.classList.remove('is-active');
-      hydratePreset(currentPresetId, true);
+      hydrateDataset(currentTable, currentDashboard, currentMetaLabel, true);
     }
   });
 
@@ -392,7 +660,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     runMode = 'showcase';
     dom.modeShowcaseBtn.classList.add('is-active');
     dom.modeInstantBtn.classList.remove('is-active');
-    hydratePreset(currentPresetId, true);
+    hydrateDataset(currentTable, currentDashboard, currentMetaLabel, true);
   });
 
   dom.modeInstantBtn.addEventListener('click', () => {
@@ -408,9 +676,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   for (const [act, tabBtn] of dom.sheetTabs.entries()) {
     tabBtn.addEventListener('click', () => {
       swarm.jumpToAct(act);
-      if (runMode === 'instant') {
-        for (const spec of bundle.dashboard.charts) {
-          if (spec.act === act && !drawnCharts.has(spec.id)) {
+      if (runMode === 'instant' || swarm.isReducedMotion()) {
+        for (const spec of currentDashboard.charts) {
+          if ((spec.act ?? 2) === act && !drawnCharts.has(spec.id)) {
             drawnCharts.add(spec.id);
             const ref = chartRefs.get(spec.id);
             if (ref) {
@@ -448,14 +716,83 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
   });
 
+  // ---------------- Global Drag & Drop + Paste Listeners ----------------
+  const onDragEnter = (e: DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) {
+      return;
+    }
+    e.preventDefault();
+    dragDepth += 1;
+    dom.dropOverlay.classList.add('is-visible');
+  };
+
+  const onDragOver = (e: DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) {
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  const onDragLeave = (e: DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) {
+      return;
+    }
+    dragDepth = Math.max(dragDepth - 1, 0);
+    if (dragDepth === 0) {
+      dom.dropOverlay.classList.remove('is-visible');
+    }
+  };
+
+  const onDrop = (e: DragEvent) => {
+    if (!e.dataTransfer?.files?.length) {
+      dragDepth = 0;
+      dom.dropOverlay.classList.remove('is-visible');
+      return;
+    }
+    e.preventDefault();
+    dragDepth = 0;
+    dom.dropOverlay.classList.remove('is-visible');
+    const file = e.dataTransfer.files[0];
+    if (file) {
+      void ingestFile(file);
+    }
+  };
+
+  const onPaste = (e: ClipboardEvent) => {
+    if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+      return;
+    }
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text || !looksLikeTabularPaste(text)) {
+      return;
+    }
+    e.preventDefault();
+    void ingestPastedText(text);
+  };
+
+  window.addEventListener('dragenter', onDragEnter);
+  window.addEventListener('dragover', onDragOver);
+  window.addEventListener('dragleave', onDragLeave);
+  window.addEventListener('drop', onDrop);
+  window.addEventListener('paste', onPaste);
+
   // Initial mount: hydrate default ecommerce preset and launch Showcase playback
-  hydratePreset(currentPresetId, true);
+  loadPreset(currentPresetId, true);
 
   return {
     destroy: () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('paste', onPaste);
       if (fxPulseTimer !== null) {
         window.clearTimeout(fxPulseTimer);
       }
+      computeClient.destroy();
       swarm.destroy();
       chartManager.disposeAll();
       root.innerHTML = '';

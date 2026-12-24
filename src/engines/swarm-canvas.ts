@@ -245,6 +245,10 @@ export class SwarmCanvasEngine {
     this.emitStatus();
   }
 
+  public isReducedMotion(): boolean {
+    return this.reducedMotion;
+  }
+
   public play(): void {
     if (this.destroyed || this.events.length === 0) {
       return;
