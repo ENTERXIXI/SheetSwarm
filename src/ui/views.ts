@@ -9,10 +9,12 @@ import type {
   DataTable,
   FlagAnomalyEvent,
   InsightItem,
+  JoinCandidate,
   MetricSummary,
   PresetBundle,
   PresetId,
   ProfileOverrides,
+  WorkspaceTableItem,
 } from '../core/types';
 import type { SwarmSpeed } from '../engines/swarm-canvas';
 
@@ -56,6 +58,12 @@ export const ICONS = {
     createIcon(
       'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
     ),
+  layers: () =>
+    createIcon(
+      'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5',
+    ),
+  plus: () => createIcon('M12 5v14M5 12h14'),
+  trash: () => createIcon('M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6'),
   sliders: () =>
     createIcon(
       'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4',
@@ -83,6 +91,8 @@ export interface WorkspaceDom {
   speedButtons: Map<SwarmSpeed, HTMLButtonElement>;
   modeShowcaseBtn: HTMLButtonElement;
   modeInstantBtn: HTMLButtonElement;
+  fusionBtn: HTMLButtonElement;
+  fusionCountBadge: HTMLElement;
   mappingBtn: HTMLButtonElement;
   aiBtn: HTMLButtonElement;
   exportWrap: HTMLElement;
@@ -101,6 +111,7 @@ export interface WorkspaceDom {
   ingestBanner: HTMLElement;
   ingestBannerBadge: HTMLElement;
   ingestBannerText: HTMLElement;
+  ingestBannerActionBtn: HTMLButtonElement;
   ingestBannerCloseBtn: HTMLButtonElement;
   dropOverlay: HTMLElement;
   stageShell: HTMLElement;
@@ -146,6 +157,31 @@ export interface WorkspaceDom {
   aiClearKeyBtn: HTMLButtonElement;
   aiGenerateBtn: HTMLButtonElement;
   aiAbortBtn: HTMLButtonElement;
+  // M5 Multi-Table Workspace & Fusion Hub Modal
+  fusionBackdrop: HTMLElement;
+  fusionModal: HTMLElement;
+  fusionCloseBtn: HTMLButtonElement;
+  fusionCountPill: HTMLElement;
+  fusionAddMoreBtn: HTMLButtonElement;
+  fusionClearBtn: HTMLButtonElement;
+  fusionTableList: HTMLElement;
+  fusionTabAppendBtn: HTMLButtonElement;
+  fusionTabJoinBtn: HTMLButtonElement;
+  fusionAppendPane: HTMLElement;
+  fusionAppendList: HTMLElement;
+  fusionAddSourceColCheckbox: HTMLInputElement;
+  fusionAppendNameInput: HTMLInputElement;
+  fusionAppendSummary: HTMLElement;
+  fusionAppendRunBtn: HTMLButtonElement;
+  fusionJoinPane: HTMLElement;
+  fusionJoinLeftSelect: HTMLSelectElement;
+  fusionJoinRightSelect: HTMLSelectElement;
+  fusionJoinCandidatesList: HTMLElement;
+  fusionJoinLeftKeySelect: HTMLSelectElement;
+  fusionJoinRightKeySelect: HTMLSelectElement;
+  fusionJoinNameInput: HTMLInputElement;
+  fusionJoinHint: HTMLElement;
+  fusionJoinRunBtn: HTMLButtonElement;
 }
 
 export function columnLetter(index: number): string {
@@ -230,18 +266,19 @@ export function createWorkspaceDom(
   const importBtn = document.createElement('button');
   importBtn.type = 'button';
   importBtn.className = 'btn btn-import';
-  importBtn.title = '支持导入 .csv / .tsv / .txt / .xlsx，也可直接拖拽或 Ctrl+V 粘贴';
+  importBtn.title = '支持多选导入 .csv / .tsv / .txt / .xlsx（含多 Sheet），也可直接拖拽或 Ctrl+V 粘贴';
   importBtn.append(ICONS.upload(), document.createTextNode('导入表格'));
 
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
+  fileInput.multiple = true;
   fileInput.accept = '.csv,.tsv,.txt,.xlsx';
   fileInput.className = 'sr-file-input';
-  fileInput.setAttribute('aria-label', '选择要导入的表格文件');
+  fileInput.setAttribute('aria-label', '选择要导入的一个或多个表格文件');
 
   const importHint = document.createElement('span');
   importHint.className = 'import-hint';
-  importHint.textContent = '拖拽 / Ctrl+V';
+  importHint.textContent = '支持多文件拖拽 / Ctrl+V';
 
   ribbonLeft.append(brandGroup, presetSelect, importBtn, fileInput, importHint);
 
@@ -290,6 +327,20 @@ export function createWorkspaceDom(
   modeInstantBtn.append(ICONS.bolt(), document.createTextNode('极速模式'));
 
   modeGroup.append(modeShowcaseBtn, modeInstantBtn);
+
+  const fusionBtn = document.createElement('button');
+  fusionBtn.type = 'button';
+  fusionBtn.className = 'btn btn-m3 btn-fusion';
+  fusionBtn.title = '查看多表工作区，执行纵向追加合并（Append）或跨表关联（Left Join）';
+  const fusionCountBadge = document.createElement('span');
+  fusionCountBadge.className = 'fusion-count-badge';
+  fusionCountBadge.textContent = '0';
+  fusionCountBadge.hidden = true;
+  fusionBtn.append(
+    ICONS.layers(),
+    document.createTextNode('多表融合'),
+    fusionCountBadge,
+  );
 
   const mappingBtn = document.createElement('button');
   mappingBtn.type = 'button';
@@ -365,6 +416,7 @@ export function createWorkspaceDom(
     togglePlayBtn,
     speedGroup,
     modeGroup,
+    fusionBtn,
     mappingBtn,
     aiBtn,
     exportWrap,
@@ -428,13 +480,22 @@ export function createWorkspaceDom(
 
   ingestBannerContent.append(ingestBannerBadge, ingestBannerText);
 
+  const ingestBannerActions = document.createElement('div');
+  ingestBannerActions.className = 'ingest-banner-actions';
+
+  const ingestBannerActionBtn = document.createElement('button');
+  ingestBannerActionBtn.type = 'button';
+  ingestBannerActionBtn.className = 'btn btn-banner-action';
+  ingestBannerActionBtn.hidden = true;
+
   const ingestBannerCloseBtn = document.createElement('button');
   ingestBannerCloseBtn.type = 'button';
   ingestBannerCloseBtn.className = 'ingest-banner-close';
   ingestBannerCloseBtn.setAttribute('aria-label', '关闭提示条');
   ingestBannerCloseBtn.appendChild(ICONS.close());
 
-  ingestBanner.append(ingestBannerContent, ingestBannerCloseBtn);
+  ingestBannerActions.append(ingestBannerActionBtn, ingestBannerCloseBtn);
+  ingestBanner.append(ingestBannerContent, ingestBannerActions);
 
   // ---------------- Stage Shell ----------------
   const stageShell = document.createElement('main');
@@ -548,7 +609,7 @@ export function createWorkspaceDom(
   const dropSub = document.createElement('p');
   dropSub.className = 'drop-overlay-sub';
   dropSub.textContent =
-    '支持 .csv / .tsv / .txt / .xlsx（自动探测 GB18030、跳过账单说明行，单文件上限 20MB，100% 本地不上传）';
+    '支持一次拖入多个文件或含多 Sheet 的 .xlsx（.csv / .tsv / .txt / .xlsx，单文件 ≤ 20MB、单次总计 ≤ 50MB，100% 本地不上传）';
 
   dropCard.append(dropIcon, dropTitle, dropSub);
   dropOverlay.appendChild(dropCard);
@@ -841,6 +902,215 @@ export function createWorkspaceDom(
   aiFoot.append(aiAbortBtn, aiGenerateBtn);
   aiModal.append(aiHead, aiBody, aiFoot);
 
+  // ---------------- M5: Multi-Table Workspace & Fusion Hub Modal ----------------
+  const fusionBackdrop = document.createElement('div');
+  fusionBackdrop.className = 'modal-backdrop';
+  fusionBackdrop.setAttribute('aria-hidden', 'true');
+
+  const fusionModal = document.createElement('section');
+  fusionModal.className = 'fusion-modal';
+  fusionModal.setAttribute('role', 'dialog');
+  fusionModal.setAttribute('aria-label', '多表工作区与融合中心');
+
+  const fusionHead = document.createElement('div');
+  fusionHead.className = 'panel-header';
+
+  const fusionTitleGroup = document.createElement('div');
+  fusionTitleGroup.className = 'panel-title-group';
+  const fusionTitle = document.createElement('h2');
+  fusionTitle.className = 'panel-title';
+  fusionTitle.textContent = '多表工作区与融合中心';
+  const fusionCountPill = document.createElement('span');
+  fusionCountPill.className = 'panel-status-badge';
+  fusionCountPill.textContent = '已载入 0/12 张表';
+  fusionTitleGroup.append(fusionTitle, fusionCountPill);
+
+  const fusionCloseBtn = document.createElement('button');
+  fusionCloseBtn.type = 'button';
+  fusionCloseBtn.className = 'panel-close-btn';
+  fusionCloseBtn.setAttribute('aria-label', '关闭多表融合中心');
+  fusionCloseBtn.appendChild(ICONS.close());
+
+  fusionHead.append(fusionTitleGroup, fusionCloseBtn);
+
+  const fusionBody = document.createElement('div');
+  fusionBody.className = 'panel-body';
+
+  // Section 1: Workspace Tables List
+  const fusionListSection = document.createElement('div');
+  fusionListSection.className = 'fusion-section';
+
+  const fusionListHead = document.createElement('div');
+  fusionListHead.className = 'fusion-section-head';
+
+  const fusionListLabel = document.createElement('span');
+  fusionListLabel.className = 'fusion-section-title';
+  fusionListLabel.textContent = '已载入数据表清单（点击切换激活）';
+
+  const fusionListActions = document.createElement('div');
+  fusionListActions.className = 'fusion-list-actions';
+
+  const fusionAddMoreBtn = document.createElement('button');
+  fusionAddMoreBtn.type = 'button';
+  fusionAddMoreBtn.className = 'btn btn-import';
+  fusionAddMoreBtn.append(ICONS.plus(), document.createTextNode('追加导入更多表'));
+
+  const fusionClearBtn = document.createElement('button');
+  fusionClearBtn.type = 'button';
+  fusionClearBtn.className = 'btn btn-subtle-danger';
+  fusionClearBtn.append(ICONS.trash(), document.createTextNode('清空工作区'));
+
+  fusionListActions.append(fusionAddMoreBtn, fusionClearBtn);
+  fusionListHead.append(fusionListLabel, fusionListActions);
+
+  const fusionTableList = document.createElement('div');
+  fusionTableList.className = 'fusion-table-list';
+
+  fusionListSection.append(fusionListHead, fusionTableList);
+
+  // Tab Switcher
+  const fusionTabs = document.createElement('div');
+  fusionTabs.className = 'fusion-tabs';
+  fusionTabs.setAttribute('role', 'tablist');
+
+  const fusionTabAppendBtn = document.createElement('button');
+  fusionTabAppendBtn.type = 'button';
+  fusionTabAppendBtn.className = 'fusion-tab-btn is-active';
+  fusionTabAppendBtn.setAttribute('role', 'tab');
+  fusionTabAppendBtn.setAttribute('aria-selected', 'true');
+  fusionTabAppendBtn.textContent = '纵向追加合并（Append）';
+
+  const fusionTabJoinBtn = document.createElement('button');
+  fusionTabJoinBtn.type = 'button';
+  fusionTabJoinBtn.className = 'fusion-tab-btn';
+  fusionTabJoinBtn.setAttribute('role', 'tab');
+  fusionTabJoinBtn.setAttribute('aria-selected', 'false');
+  fusionTabJoinBtn.textContent = '跨表关联（Left Join）';
+
+  fusionTabs.append(fusionTabAppendBtn, fusionTabJoinBtn);
+
+  // Tab 1: Vertical Append
+  const fusionAppendPane = document.createElement('div');
+  fusionAppendPane.className = 'fusion-pane is-active';
+
+  const fusionAppendDesc = document.createElement('p');
+  fusionAppendDesc.className = 'panel-desc';
+  fusionAppendDesc.textContent =
+    '将多张同构或相近结构表（如多月账单、多店日报、多 Sheet）按列名并集纵向拼接，自动对齐缺失列并重映射清洗留痕。';
+
+  const fusionAppendList = document.createElement('div');
+  fusionAppendList.className = 'fusion-append-list';
+
+  const fusionAppendOptions = document.createElement('div');
+  fusionAppendOptions.className = 'fusion-options-row';
+
+  const addSourceLbl = document.createElement('label');
+  addSourceLbl.className = 'checkbox-label';
+  const fusionAddSourceColCheckbox = document.createElement('input');
+  fusionAddSourceColCheckbox.type = 'checkbox';
+  fusionAddSourceColCheckbox.checked = true;
+  addSourceLbl.append(
+    fusionAddSourceColCheckbox,
+    document.createTextNode('自动新增「来源表」列（标记每行出处）'),
+  );
+
+  const fAppendName = createTextInput(
+    '合并表名称',
+    'ss-fusion-append-name',
+    'text',
+    '留空自动命名，如：纵向合并_3表',
+  );
+
+  fusionAppendOptions.append(addSourceLbl, fAppendName.wrap);
+
+  const fusionAppendFoot = document.createElement('div');
+  fusionAppendFoot.className = 'fusion-pane-foot';
+
+  const fusionAppendSummary = document.createElement('span');
+  fusionAppendSummary.className = 'fusion-pane-hint';
+  fusionAppendSummary.textContent = '请至少勾选 2 张表';
+
+  const fusionAppendRunBtn = document.createElement('button');
+  fusionAppendRunBtn.type = 'button';
+  fusionAppendRunBtn.className = 'btn btn-primary';
+  fusionAppendRunBtn.append(ICONS.sparkles(), document.createTextNode('合并并分析'));
+
+  fusionAppendFoot.append(fusionAppendSummary, fusionAppendRunBtn);
+  fusionAppendPane.append(
+    fusionAppendDesc,
+    fusionAppendList,
+    fusionAppendOptions,
+    fusionAppendFoot,
+  );
+
+  // Tab 2: Left Join
+  const fusionJoinPane = document.createElement('div');
+  fusionJoinPane.className = 'fusion-pane';
+
+  const fusionJoinDesc = document.createElement('p');
+  fusionJoinDesc.className = 'panel-desc';
+  fusionJoinDesc.textContent =
+    '以左表为主表按关联键横向拼入右表业务列（严格保持左表行数不变；若右表存在重复键仅取首条匹配防止金额翻倍）。';
+
+  const fusionJoinTablesGrid = document.createElement('div');
+  fusionJoinTablesGrid.className = 'fusion-two-col';
+
+  const fJoinLeft = createFieldGroup('左表（主表）', 'ss-fusion-join-left');
+  const fJoinRight = createFieldGroup('右表（关联维表）', 'ss-fusion-join-right');
+  fusionJoinTablesGrid.append(fJoinLeft.wrap, fJoinRight.wrap);
+
+  const fusionJoinCandBox = document.createElement('div');
+  fusionJoinCandBox.className = 'fusion-cand-box';
+  const fusionJoinCandTitle = document.createElement('div');
+  fusionJoinCandTitle.className = 'form-label';
+  fusionJoinCandTitle.textContent = '推荐关联键（点击一键选用）';
+  const fusionJoinCandidatesList = document.createElement('div');
+  fusionJoinCandidatesList.className = 'fusion-cand-list';
+  fusionJoinCandBox.append(fusionJoinCandTitle, fusionJoinCandidatesList);
+
+  const fusionJoinKeysGrid = document.createElement('div');
+  fusionJoinKeysGrid.className = 'fusion-two-col';
+  const fJoinLeftKey = createFieldGroup('左表关联键', 'ss-fusion-join-left-key');
+  const fJoinRightKey = createFieldGroup('右表关联键', 'ss-fusion-join-right-key');
+  fusionJoinKeysGrid.append(fJoinLeftKey.wrap, fJoinRightKey.wrap);
+
+  const fJoinName = createTextInput(
+    '关联结果表名（可选）',
+    'ss-fusion-join-name',
+    'text',
+    '留空自动命名，如：订单明细 × 门店维度',
+  );
+
+  const fusionJoinFoot = document.createElement('div');
+  fusionJoinFoot.className = 'fusion-pane-foot';
+
+  const fusionJoinHint = document.createElement('span');
+  fusionJoinHint.className = 'fusion-pane-hint';
+  fusionJoinHint.textContent = '需要至少 2 张不同的表';
+
+  const fusionJoinRunBtn = document.createElement('button');
+  fusionJoinRunBtn.type = 'button';
+  fusionJoinRunBtn.className = 'btn btn-primary';
+  fusionJoinRunBtn.append(ICONS.sparkles(), document.createTextNode('关联并分析'));
+
+  fusionJoinFoot.append(fusionJoinHint, fusionJoinRunBtn);
+  fusionJoinPane.append(
+    fusionJoinDesc,
+    fusionJoinTablesGrid,
+    fusionJoinCandBox,
+    fusionJoinKeysGrid,
+    fJoinName.wrap,
+    fusionJoinFoot,
+  );
+
+  fusionBody.append(
+    fusionListSection,
+    fusionTabs,
+    fusionAppendPane,
+    fusionJoinPane,
+  );
+  fusionModal.append(fusionHead, fusionBody);
+
   shell.append(
     ribbon,
     workspaceBody,
@@ -850,6 +1120,8 @@ export function createWorkspaceDom(
     mappingDrawer,
     aiBackdrop,
     aiModal,
+    fusionBackdrop,
+    fusionModal,
   );
   root.appendChild(shell);
 
@@ -863,6 +1135,8 @@ export function createWorkspaceDom(
     speedButtons,
     modeShowcaseBtn,
     modeInstantBtn,
+    fusionBtn,
+    fusionCountBadge,
     mappingBtn,
     aiBtn,
     exportWrap,
@@ -881,6 +1155,7 @@ export function createWorkspaceDom(
     ingestBanner,
     ingestBannerBadge,
     ingestBannerText,
+    ingestBannerActionBtn,
     ingestBannerCloseBtn,
     dropOverlay,
     stageShell,
@@ -924,6 +1199,30 @@ export function createWorkspaceDom(
     aiClearKeyBtn,
     aiGenerateBtn,
     aiAbortBtn,
+    fusionBackdrop,
+    fusionModal,
+    fusionCloseBtn,
+    fusionCountPill,
+    fusionAddMoreBtn,
+    fusionClearBtn,
+    fusionTableList,
+    fusionTabAppendBtn,
+    fusionTabJoinBtn,
+    fusionAppendPane,
+    fusionAppendList,
+    fusionAddSourceColCheckbox,
+    fusionAppendNameInput: fAppendName.input,
+    fusionAppendSummary,
+    fusionAppendRunBtn,
+    fusionJoinPane,
+    fusionJoinLeftSelect: fJoinLeft.select,
+    fusionJoinRightSelect: fJoinRight.select,
+    fusionJoinCandidatesList,
+    fusionJoinLeftKeySelect: fJoinLeftKey.select,
+    fusionJoinRightKeySelect: fJoinRightKey.select,
+    fusionJoinNameInput: fJoinName.input,
+    fusionJoinHint,
+    fusionJoinRunBtn,
   };
 }
 
@@ -1333,20 +1632,37 @@ export function updateTogglePlayButton(
   }
 }
 
+export interface BannerAction {
+  label: string;
+  onClick: () => void;
+}
+
 export function showIngestBanner(
   dom: WorkspaceDom,
   tone: BannerTone,
   badge: string,
   message: string,
+  action?: BannerAction,
 ): void {
   dom.ingestBanner.classList.remove('is-info', 'is-warn', 'is-error');
   dom.ingestBanner.classList.add('is-open', `is-${tone}`);
   dom.ingestBannerBadge.textContent = badge;
   dom.ingestBannerText.textContent = message;
+
+  if (action) {
+    dom.ingestBannerActionBtn.textContent = action.label;
+    dom.ingestBannerActionBtn.hidden = false;
+    dom.ingestBannerActionBtn.onclick = action.onClick;
+  } else {
+    dom.ingestBannerActionBtn.hidden = true;
+    dom.ingestBannerActionBtn.onclick = null;
+  }
 }
 
 export function hideIngestBanner(dom: WorkspaceDom): void {
   dom.ingestBanner.classList.remove('is-open', 'is-info', 'is-warn', 'is-error');
+  dom.ingestBannerActionBtn.hidden = true;
+  dom.ingestBannerActionBtn.onclick = null;
 }
 
 export function setCustomPresetOption(
@@ -1475,5 +1791,266 @@ export function renderLocalInsightsList(
     container.appendChild(card);
   }
 }
+
+function kindBadgeLabel(kind: WorkspaceTableItem['kind']): string {
+  switch (kind) {
+    case 'imported':
+      return '导入';
+    case 'appended':
+      return '合并';
+    case 'joined':
+      return '关联';
+  }
+}
+
+export function updateFusionRibbonBadge(
+  dom: WorkspaceDom,
+  count: number,
+  maxCount = 12,
+): void {
+  dom.fusionCountBadge.textContent = String(count);
+  dom.fusionCountBadge.hidden = count <= 0;
+  dom.fusionBtn.classList.toggle('has-multi', count >= 2);
+  dom.fusionCountPill.textContent = `已载入 ${count}/${maxCount} 张表`;
+  dom.fusionClearBtn.disabled = count === 0;
+}
+
+export function renderFusionWorkspaceList(
+  container: HTMLElement,
+  items: WorkspaceTableItem[],
+  activeId: string | null,
+  onActivate: (id: string) => void,
+  onRemove: (id: string) => void,
+): void {
+  container.innerHTML = '';
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fusion-empty-state';
+    empty.textContent =
+      '工作区暂无导入表。可点击右上角「追加导入更多表」或直接向界面拖入多个 CSV / XLSX 文件。';
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement('div');
+    const isActive = item.id === activeId;
+    row.className = `fusion-table-item${isActive ? ' is-active' : ''}`;
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'fusion-table-select-btn';
+    mainBtn.title = `点击切换分析「${item.name}」`;
+    mainBtn.addEventListener('click', () => onActivate(item.id));
+
+    const kindTag = document.createElement('span');
+    kindTag.className = `fusion-kind-tag is-${item.kind}`;
+    kindTag.textContent = kindBadgeLabel(item.kind);
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'fusion-table-name';
+    nameEl.textContent = item.name;
+
+    const shapeEl = document.createElement('span');
+    shapeEl.className = 'fusion-table-shape';
+    shapeEl.textContent = `${item.table.rows.length} 行 × ${item.table.columns.length} 列`;
+
+    mainBtn.append(kindTag, nameEl, shapeEl);
+    if (isActive) {
+      const activeTag = document.createElement('span');
+      activeTag.className = 'fusion-active-tag';
+      activeTag.textContent = '当前';
+      mainBtn.appendChild(activeTag);
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'fusion-table-del-btn';
+    delBtn.setAttribute('aria-label', `移除「${item.name}」`);
+    delBtn.title = '从工作区移除此表';
+    delBtn.appendChild(ICONS.close());
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onRemove(item.id);
+    });
+
+    row.append(mainBtn, delBtn);
+    container.appendChild(row);
+  }
+}
+
+export function renderFusionAppendChecklist(
+  dom: WorkspaceDom,
+  items: WorkspaceTableItem[],
+  selectedIds: Set<string>,
+  onToggle: (id: string, checked: boolean) => void,
+): void {
+  dom.fusionAppendList.innerHTML = '';
+
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fusion-empty-state';
+    empty.textContent = '请先导入至少 2 张数据表后再执行纵向合并。';
+    dom.fusionAppendList.appendChild(empty);
+    dom.fusionAppendSummary.textContent = '暂无可用数据表';
+    dom.fusionAppendRunBtn.disabled = true;
+    return;
+  }
+
+  let selectedRowsTotal = 0;
+  let selectedCount = 0;
+
+  for (const item of items) {
+    const lbl = document.createElement('label');
+    const checked = selectedIds.has(item.id);
+    lbl.className = `fusion-check-card${checked ? ' is-checked' : ''}`;
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.addEventListener('change', () => onToggle(item.id, cb.checked));
+
+    const kindTag = document.createElement('span');
+    kindTag.className = `fusion-kind-tag is-${item.kind}`;
+    kindTag.textContent = kindBadgeLabel(item.kind);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'fusion-check-name';
+    nameSpan.textContent = item.name;
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'fusion-check-meta';
+    metaSpan.textContent = `${item.table.rows.length}×${item.table.columns.length}`;
+
+    lbl.append(cb, kindTag, nameSpan, metaSpan);
+    dom.fusionAppendList.appendChild(lbl);
+
+    if (checked) {
+      selectedCount++;
+      selectedRowsTotal += item.table.rows.length;
+    }
+  }
+
+  dom.fusionAppendSummary.textContent =
+    selectedCount >= 2
+      ? `已选 ${selectedCount} 张表，预计合并 ${selectedRowsTotal.toLocaleString('en-US')} 行`
+      : `已选 ${selectedCount} 张表（至少需勾选 2 张表）`;
+  dom.fusionAppendRunBtn.disabled = selectedCount < 2;
+}
+
+export function renderFusionJoinSelectors(
+  dom: WorkspaceDom,
+  items: WorkspaceTableItem[],
+  leftId: string,
+  rightId: string,
+): void {
+  const populateTableSelect = (
+    select: HTMLSelectElement,
+    selectedVal: string,
+  ) => {
+    select.innerHTML = '';
+    for (const item of items) {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = `${item.name}（${item.table.rows.length}×${item.table.columns.length}）`;
+      select.appendChild(opt);
+    }
+    if (items.some((i) => i.id === selectedVal)) {
+      select.value = selectedVal;
+    } else if (select.options.length > 0) {
+      select.selectedIndex = 0;
+    }
+  };
+
+  populateTableSelect(dom.fusionJoinLeftSelect, leftId);
+  populateTableSelect(dom.fusionJoinRightSelect, rightId);
+
+  const disabled = items.length < 2;
+  dom.fusionJoinLeftSelect.disabled = disabled;
+  dom.fusionJoinRightSelect.disabled = disabled;
+}
+
+export function renderFusionJoinKeysAndCandidates(
+  dom: WorkspaceDom,
+  leftItem: WorkspaceTableItem | undefined,
+  rightItem: WorkspaceTableItem | undefined,
+  candidates: JoinCandidate[],
+  leftKey: string,
+  rightKey: string,
+  onSelectCandidate: (cand: JoinCandidate) => void,
+): void {
+  const fillKeySelect = (
+    select: HTMLSelectElement,
+    cols: ColumnMeta[],
+    selectedKey: string,
+  ) => {
+    select.innerHTML = '';
+    for (const col of cols) {
+      const opt = document.createElement('option');
+      opt.value = col.key;
+      opt.textContent = `${col.label}（${col.type}）`;
+      select.appendChild(opt);
+    }
+    if (cols.some((c) => c.key === selectedKey)) {
+      select.value = selectedKey;
+    } else if (select.options.length > 0) {
+      select.selectedIndex = 0;
+    }
+  };
+
+  fillKeySelect(dom.fusionJoinLeftKeySelect, leftItem?.table.columns ?? [], leftKey);
+  fillKeySelect(dom.fusionJoinRightKeySelect, rightItem?.table.columns ?? [], rightKey);
+
+  dom.fusionJoinCandidatesList.innerHTML = '';
+  const sameTable = Boolean(leftItem && rightItem && leftItem.id === rightItem.id);
+
+  if (!leftItem || !rightItem || sameTable) {
+    const empty = document.createElement('span');
+    empty.className = 'fusion-cand-empty';
+    empty.textContent = sameTable
+      ? '左表与右表不能为同一张表，请选择两张不同的表'
+      : '请先导入至少 2 张数据表';
+    dom.fusionJoinCandidatesList.appendChild(empty);
+    dom.fusionJoinLeftKeySelect.disabled = !leftItem;
+    dom.fusionJoinRightKeySelect.disabled = !rightItem;
+    dom.fusionJoinRunBtn.disabled = true;
+    dom.fusionJoinHint.textContent = sameTable
+      ? '请选择两张不同的表进行跨表关联'
+      : '需要至少 2 张数据表';
+    return;
+  }
+
+  dom.fusionJoinLeftKeySelect.disabled = false;
+  dom.fusionJoinRightKeySelect.disabled = false;
+
+  if (candidates.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'fusion-cand-empty';
+    empty.textContent = '未自动检测到高重合关联键，请在下方手动指定左右关联键';
+    dom.fusionJoinCandidatesList.appendChild(empty);
+  } else {
+    for (const cand of candidates) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      const isSelected = cand.leftKey === leftKey && cand.rightKey === rightKey;
+      chip.className = `fusion-cand-chip${isSelected ? ' is-active' : ''}`;
+      const pct = (cand.overlapRate * 100).toFixed(1);
+      chip.textContent = `${cand.leftLabel} ↔ ${cand.rightLabel} · 预估命中 ${pct}%`;
+      chip.addEventListener('click', () => onSelectCandidate(cand));
+      dom.fusionJoinCandidatesList.appendChild(chip);
+    }
+  }
+
+  const hasValidKeys =
+    Boolean(dom.fusionJoinLeftKeySelect.value) &&
+    Boolean(dom.fusionJoinRightKeySelect.value) &&
+    rightItem.table.columns.length >= 2;
+  dom.fusionJoinRunBtn.disabled = !hasValidKeys;
+  dom.fusionJoinHint.textContent =
+    rightItem.table.columns.length < 2
+      ? '右表至少需要 2 列（关联键 + 至少 1 个业务列）'
+      : `Left Join 将保留左表全部 ${leftItem.table.rows.length} 行，右表重复键仅取首条匹配`;
+}
+
 
 

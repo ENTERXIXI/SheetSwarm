@@ -805,7 +805,7 @@ export class SwarmCanvasEngine {
         this.stopLoop();
         this.clearCanvas();
       }
-    }, 520);
+    }, Math.ceil(380 / this.speed));
   }
 
   private clearFinishTimer(): void {
@@ -1195,7 +1195,10 @@ export class SwarmCanvasEngine {
         const tw = ctx.measureText(sizeText).width;
         const badgeW = tw + 12;
         const badgeH = 18;
-        const bx = Math.min(boxX + curW - badgeW - 6, this.width - badgeW - 8);
+        const bx = Math.max(
+          boxX + 4,
+          Math.min(boxX + curW - badgeW - 6, this.width - badgeW - 8),
+        );
         const by = Math.max(boxY + curH - badgeH - 6, boxY + 4);
         drawRoundedRect(ctx, bx, by, badgeW, badgeH, 5);
         ctx.fillStyle = hexToRgba('#0f172a', 0.82 * alpha);

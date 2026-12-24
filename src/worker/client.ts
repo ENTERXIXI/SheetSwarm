@@ -4,6 +4,8 @@
  */
 
 import type {
+  BatchFileInput,
+  BatchIngestOutput,
   ComputeWorkerRequest,
   ComputeWorkerResponse,
   IngestResult,
@@ -12,7 +14,7 @@ import { createComputeWorker } from './spawn-worker';
 
 interface PendingTask {
   request: ComputeWorkerRequest;
-  resolve: (value: IngestResult | null) => void;
+  resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
 }
 
@@ -37,7 +39,7 @@ export class ComputeClient {
     buffer: ArrayBuffer,
     sourceName: string,
   ): Promise<IngestResult | null> {
-    return this.dispatch({
+    return this.dispatch<IngestResult>({
       requestId: this.allocateRequestId(),
       type: 'csv-bytes',
       sourceName,
@@ -49,7 +51,7 @@ export class ComputeClient {
     buffer: ArrayBuffer,
     sourceName: string,
   ): Promise<IngestResult | null> {
-    return this.dispatch({
+    return this.dispatch<IngestResult>({
       requestId: this.allocateRequestId(),
       type: 'xlsx-bytes',
       sourceName,
@@ -61,11 +63,21 @@ export class ComputeClient {
     text: string,
     sourceName = '剪贴板数据.tsv',
   ): Promise<IngestResult | null> {
-    return this.dispatch({
+    return this.dispatch<IngestResult>({
       requestId: this.allocateRequestId(),
       type: 'pasted-text',
       sourceName,
       text,
+    });
+  }
+
+  public async parseBatchInputs(
+    items: BatchFileInput[],
+  ): Promise<BatchIngestOutput | null> {
+    return this.dispatch<BatchIngestOutput>({
+      requestId: this.allocateRequestId(),
+      type: 'batch-inputs',
+      items,
     });
   }
 
@@ -132,7 +144,11 @@ export class ComputeClient {
         }
 
         if (msg.ok) {
-          task.resolve(msg.result);
+          if ('batchResult' in msg) {
+            task.resolve(msg.batchResult);
+          } else {
+            task.resolve(msg.result);
+          }
         } else {
           task.reject(new Error(msg.error));
         }
@@ -170,37 +186,51 @@ export class ComputeClient {
     }
   }
 
-  private dispatch(request: ComputeWorkerRequest): Promise<IngestResult | null> {
+  private dispatch<T>(request: ComputeWorkerRequest): Promise<T | null> {
     const worker = this.ensureWorker();
     if (!worker) {
-      return this.runOnMainThread(request);
+      return this.runOnMainThread<T>(request);
     }
 
-    return new Promise<IngestResult | null>((resolve, reject) => {
-      this.pending.set(request.requestId, { request, resolve, reject });
+    return new Promise<T | null>((resolve, reject) => {
+      this.pending.set(request.requestId, {
+        request,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+      });
       try {
         worker.postMessage(request);
       } catch {
         this.pending.delete(request.requestId);
         this.disableWorkerAndFallbackPending();
-        this.runOnMainThread(request).then(resolve, reject);
+        this.runOnMainThread<T>(request).then(resolve, reject);
       }
     });
   }
 
-  private async runOnMainThread(
+  private async runOnMainThread<T>(
     request: ComputeWorkerRequest,
-  ): Promise<IngestResult | null> {
+  ): Promise<T | null> {
     // Yield one macrotask so UI loading state paints smoothly before parsing
     await new Promise<void>((r) => setTimeout(r, 0));
     if (request.requestId !== this.latestRequestId) {
       return null;
     }
+
+    if (request.type === 'batch-inputs') {
+      const { executeBatchIngest } = await import('./pipeline');
+      const batchResult = await executeBatchIngest(request.items);
+      if (request.requestId !== this.latestRequestId) {
+        return null;
+      }
+      return batchResult as unknown as T;
+    }
+
     const { executeIngestRequest } = await import('./pipeline');
     const result = await executeIngestRequest(request);
     if (request.requestId !== this.latestRequestId) {
       return null;
     }
-    return result;
+    return result as unknown as T;
   }
 }

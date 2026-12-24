@@ -20,5 +20,30 @@ describe('ComputeClient fallback & stale-request guard', () => {
 
     client.destroy();
   });
+
+  it('atomically parses multi-file batch via parseBatchInputs without mutual cancellation and isolates broken files', async () => {
+    const client = new ComputeClient();
+    const enc = new TextEncoder();
+
+    const csv1 = enc.encode('日期,渠道,金额\n2026-01-01,抖音,1200\n2026-01-02,天猫,1800').buffer;
+    const csv2 = enc.encode('日期,渠道,金额\n2026-02-01,抖音,2500').buffer;
+    const badXlsx = enc.encode('corrupted-xlsx-payload').buffer;
+
+    const batch = await client.parseBatchInputs([
+      { sourceName: 'jan.csv', kind: 'csv-bytes', buffer: csv1 },
+      { sourceName: 'broken.xlsx', kind: 'xlsx-bytes', buffer: badXlsx },
+      { sourceName: 'feb.csv', kind: 'csv-bytes', buffer: csv2 },
+    ]);
+
+    expect(batch).not.toBeNull();
+    expect(batch!.sheets).toHaveLength(2);
+    expect(batch!.sheets.map((s) => s.sourceFile)).toEqual(['jan.csv', 'feb.csv']);
+    expect(batch!.failedFiles).toHaveLength(1);
+    expect(batch!.failedFiles[0].sourceName).toBe('broken.xlsx');
+    expect(batch!.sheets[0].dashboard.metrics[0].value).toBe(3000);
+    expect(batch!.sheets[1].dashboard.metrics[0].value).toBe(2500);
+
+    client.destroy();
+  });
 });
 

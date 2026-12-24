@@ -4,7 +4,7 @@
  */
 
 import type { ComputeWorkerRequest, ComputeWorkerResponse } from '../core/types';
-import { executeIngestRequest } from './pipeline';
+import { executeBatchIngest, executeIngestRequest } from './pipeline';
 
 interface WorkerScopeLike {
   onmessage: ((event: MessageEvent<ComputeWorkerRequest>) => void) | null;
@@ -20,6 +20,18 @@ workerScope.onmessage = async (event: MessageEvent<ComputeWorkerRequest>) => {
   }
 
   try {
+    if (req.type === 'batch-inputs') {
+      const batchResult = await executeBatchIngest(req.items);
+      const response: ComputeWorkerResponse = {
+        requestId: req.requestId,
+        ok: true,
+        type: 'batch-inputs',
+        batchResult,
+      };
+      workerScope.postMessage(response);
+      return;
+    }
+
     const result = await executeIngestRequest(req);
     const response: ComputeWorkerResponse = {
       requestId: req.requestId,

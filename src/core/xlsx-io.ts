@@ -265,13 +265,11 @@ function worksheetToMatrix(sheet: ExcelWorksheetLike): unknown[][] {
   return matrix;
 }
 
-/**
- * Lazily load ExcelJS and parse an `.xlsx` ArrayBuffer into a unified cleaned DataTable.
- */
-export async function parseXlsxBuffer(
-  buffer: ArrayBuffer,
-  sourceName: string,
-): Promise<MatrixBuildOutput> {
+export interface XlsxSheetParseOutput extends MatrixBuildOutput {
+  sheetName: string;
+}
+
+async function loadExcelWorkbook(buffer: ArrayBuffer): Promise<ExcelWorkbookLike> {
   if (!buffer || buffer.byteLength === 0) {
     throw new Error('Excel 文件内容为空，请重新选择有效的 .xlsx 文件。');
   }
@@ -300,6 +298,17 @@ export async function parseXlsxBuffer(
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`无法解析该 .xlsx 文件（可能已损坏或受密码保护）：${detail}`);
   }
+  return workbook;
+}
+
+/**
+ * Lazily load ExcelJS and parse an `.xlsx` ArrayBuffer into a unified cleaned DataTable.
+ */
+export async function parseXlsxBuffer(
+  buffer: ArrayBuffer,
+  sourceName: string,
+): Promise<MatrixBuildOutput> {
+  const workbook = await loadExcelWorkbook(buffer);
 
   const visibleSheets = workbook.worksheets.filter(
     (ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden',
@@ -338,6 +347,60 @@ export async function parseXlsxBuffer(
     ...built,
     warnings,
   };
+}
+
+/**
+ * Lazily load ExcelJS and parse ALL non-empty visible worksheets in an `.xlsx` workbook.
+ * Hidden sheets and completely empty or header-only sheets are skipped.
+ */
+export async function parseXlsxAllSheets(
+  buffer: ArrayBuffer,
+  sourceName: string,
+): Promise<XlsxSheetParseOutput[]> {
+  const workbook = await loadExcelWorkbook(buffer);
+
+  const visibleSheets = workbook.worksheets.filter(
+    (ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden',
+  );
+
+  if (visibleSheets.length === 0) {
+    throw new Error('该 Excel 工作簿不包含可见工作表，请检查文件内容。');
+  }
+
+  const results: XlsxSheetParseOutput[] = [];
+  for (const sheet of visibleSheets) {
+    if (countPopulatedCells(sheet) <= 0) {
+      continue;
+    }
+    const matrix = worksheetToMatrix(sheet);
+    if (matrix.length === 0) {
+      continue;
+    }
+    try {
+      const built = buildTableFromMatrix(matrix, sourceName);
+      results.push({
+        sheetName: sheet.name,
+        ...built,
+      });
+    } catch {
+      // Skip sheets without valid detail rows (e.g. blank title-only sheets)
+    }
+  }
+
+  if (results.length === 0) {
+    throw new Error('工作簿未检测到包含有效明细数据的工作表，请检查文件内容。');
+  }
+
+  if (results.length > 1) {
+    for (const item of results) {
+      item.table = {
+        ...item.table,
+        sourceName: `${item.table.sourceName} · ${item.sheetName}`,
+      };
+    }
+  }
+
+  return results;
 }
 
 /* ============================================================================

@@ -4,7 +4,7 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M4（真实感循序渐进多光标演出重构已完成实现与校验，待云端架构师审查）
+- **当前里程碑**：M5（M4 真机细节收口 + 多文件 / 多 Sheet 导入 + 纵向合并与跨表关联融合中心已完成实现与校验，待云端架构师审查）
 - **最新更新日期**：2026-12-24
 
 ---
@@ -17,7 +17,8 @@
 | **M1** | 三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出 | ✅ 已审查通过 | 收口 Commit `077a819` 已通过云端架构师审查 |
 | **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | ✅ 已审查通过 | Commit `bea44a1` 已通过审查；3 项精度与 UX 收口已在 M3 同步落地 |
 | **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | ✅ 已审查通过 | 收口 Commit `90fd9e1` 已通过终审，V1 正式验收 |
-| **M4** | 真实感循序渐进多光标演出重构（8 工位任务绑定 + 逐格填数 + 下拉选列算公式 + 拖拽画图框 + `0.5x` 慢放） | 🟡 待审查（已完成实现与校验） | 零假漫游光标、零新增依赖，双产物构建与全量校验通过 |
+| **M4** | 真实感循序渐进多光标演出重构（8 工位任务绑定 + 逐格填数 + 下拉选列算公式 + 拖拽画图框 + `0.5x` 慢放） | ✅ 已审查通过 | Commit `ef5923a` 已通过审查；3 项真机动画与窄屏细节已在 M5 同步收口 |
+| **M5** | M4 真机收口 + 多文件 / 多 Sheet `.xlsx` 批量原子导入 + 纯 TS 纵向合并（Append）与跨表关联（Left Join）融合中心 | 🟡 待审查（已完成实现与校验） | 零新增依赖、`exceljs` 纯懒加载、双产物构建与全量校验通过 |
 
 ---
 
@@ -100,3 +101,18 @@
 - [x] **真实感多光标引擎重构**（`src/engines/swarm-canvas.ts`）：彻底移除 `assignAmbientPath()` 与 30 只漫游假光标，升级为 8 只具名角色工位 + 独立 `opacity` 淡入淡出 + 阶段有序/端别适配并发调度器，实现逐格填数、绿色扫描清洗、蓝色 Excel 列下拉选区点亮 KPI、对角线拖拽画图表框（四角手柄 + 实时像素尺寸微标），拖尾收紧至 `MAX_TRAIL_POINTS = 7` 并扩展 `0.5x` 慢放
 - [x] **渐进填数 UI 与 `0.5x` 联动**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon 新增 `0.5x` 倍速与「多智能体协同表格看板」徽章；支持 `.cell-unfilled` 骨架逐行写入与 `.cell-just-filled` 柔和淡入，`.chart-card.is-pending` 转为清爽虚线网格槽，接入 `resolveSecondaryRect` 并在极速模式/`prefers-reduced-motion`/跳幕时确定性补齐全部可见行
 - [x] **单测与文档校验**：补齐 `tests/presets.test.ts` 与 `tests/profiler.test.ts` 对 `FILL_CELL`、`revealAllRemaining`、`CALC_METRIC.columnKey` 与 `Act 1 → 2 → 3` 单调序断言，增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile`
+- [x] 云端架构师审查通过（M4 Commit: `ef5923a`，真机细节收口已在 M5 同步落地）
+
+---
+
+## M5 交付清单与验收记录
+
+- [x] **M4 真机动画与窄屏细节收口**：
+  - `src/engines/swarm-canvas.ts`：`DRAW_CHART` 实时尺寸微标 `bx` 下限钳制 `Math.max(boxX + 4, ...)` 防起拖左溢；`completePlayback()` 清屏延时改为 `Math.ceil(380 / this.speed)` 保证 `0.5x` 慢放淡出完整
+  - `src/ui/app.ts`：`scheduledCleanKeys` 提升为闭包级 `Set<string>` 实现 `revealRowInTable()` $O(1)$ 查询；`scrollCellIntoSheetView(el, verticalOnly)` 在 `< 768px` 窄屏对 `FILL_CELL` 优先定位当前横向视口单元格并仅做垂直滚动；`resolveSecondaryRect()` 在指标列全部在横向视口外时先对齐居中再测量列选区矩形
+- [x] **核心类型与多 Sheet `.xlsx` 扩展**（`src/core/types.ts`、`src/core/xlsx-io.ts`）：新增 `WorkspaceTableItem`、`TableAppendResult`、`JoinCandidate`、`TableJoinResult`、`BatchFileInput`、`BatchIngestSheetResult` 与 `batch-inputs` Worker 协议；新增懒加载 `parseXlsxAllSheets()` 提取全部非隐藏非空有效工作表（保留原 `parseXlsxBuffer()` 不变）
+- [x] **多表融合纯 TS 引擎**（`src/core/multi-table.ts`）：实现 `computeSchemaOverlap()`、`appendTables()`（列并集、安全类型合并、`来源表` 列冲突处理、非 `header_skip` `auditLogs` 行偏移与列键重映射）、`suggestJoinCandidates()`（Top 5 高置信度候选对）与 `joinTables()`（严格保左表行数 Left Join、空键忽略、右表重复键防金额翻倍保护、冲突列名去重）
+- [x] **Worker 原子批量管线**（`src/worker/pipeline.ts`、`src/worker/compute.worker.ts`、`src/worker/client.ts`）：新增 `executeBatchIngest()` 与 `ComputeClient.parseBatchInputs()`，单 `requestId` 原子批量解析、单文件异常隔离、支持 `singlefile` 主线程异步回退
+- [x] **多表工作区与融合中心 UI**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：支持多文件选择与拖拽（单文件 ≤ 20MB、单次总计 ≤ 50MB、工作区上限 12 张表）、高重合度 ≥ 0.6 一键纵向合并快捷按钮、Ribbon「多表融合」徽章与全响应式工作区/Append/Left Join 弹窗，结果表无缝衔接演出/口径微调/脱敏 AI/三页式导出
+- [x] **单测与双产物校验**：新增 `tests/multi-table.test.ts`，扩展 `tests/xlsx-io.test.ts` 与 `tests/worker-client.test.ts`，确认 `tests/core-boundary.test.ts` 与全部单测通过，增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+

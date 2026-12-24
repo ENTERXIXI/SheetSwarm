@@ -332,6 +332,11 @@ export type ComputeWorkerRequest =
       type: 'pasted-text';
       sourceName: string;
       text: string;
+    }
+  | {
+      requestId: number;
+      type: 'batch-inputs';
+      items: BatchFileInput[];
     };
 
 export type ComputeWorkerResponse =
@@ -339,6 +344,12 @@ export type ComputeWorkerResponse =
       requestId: number;
       ok: true;
       result: IngestResult;
+    }
+  | {
+      requestId: number;
+      ok: true;
+      type: 'batch-inputs';
+      batchResult: BatchIngestOutput;
     }
   | {
       requestId: number;
@@ -437,4 +448,78 @@ export interface WorkbookExportPayload {
   overrides?: ProfileOverrides;
 }
 
+/* ============================================================================
+ * M5 Incremental Contracts (Multi-File / Multi-Sheet Workspace, Append & Join)
+ * ============================================================================ */
+
+export type WorkspaceTableKind = 'imported' | 'appended' | 'joined';
+
+export interface WorkspaceTableItem {
+  id: string;
+  name: string;
+  sourceFile: string;
+  sheetName?: string;
+  table: DataTable;
+  warnings: IngestWarning[];
+  detectedEncoding?: 'utf-8' | 'gb18030';
+  skippedHeaderRows: number;
+  kind: WorkspaceTableKind;
+}
+
+export interface TableAppendResult {
+  table: DataTable;
+  warnings: IngestWarning[];
+  sourceCount: number;
+  totalRows: number;
+}
+
+export interface JoinCandidate {
+  leftKey: string;
+  rightKey: string;
+  leftLabel: string;
+  rightLabel: string;
+  overlapRate: number;
+  matchedLeftRows: number;
+  score: number;
+}
+
+export interface TableJoinStats {
+  leftRows: number;
+  matchedRows: number;
+  unmatchedRows: number;
+  matchRate: number;
+  duplicateRightKeys: number;
+}
+
+export interface TableJoinResult {
+  table: DataTable;
+  warnings: IngestWarning[];
+  stats: TableJoinStats;
+}
+
+export interface BatchFileInput {
+  sourceName: string;
+  kind: 'csv-bytes' | 'xlsx-bytes';
+  buffer: ArrayBuffer;
+}
+
+export interface BatchIngestSheetResult {
+  sourceFile: string;
+  sheetName?: string;
+  table: DataTable;
+  dashboard: DashboardSpec;
+  warnings: IngestWarning[];
+  detectedEncoding?: 'utf-8' | 'gb18030';
+  skippedHeaderRows: number;
+}
+
+export interface BatchIngestFailedFile {
+  sourceName: string;
+  error: string;
+}
+
+export interface BatchIngestOutput {
+  sheets: BatchIngestSheetResult[];
+  failedFiles: BatchIngestFailedFile[];
+}
 

@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { buildLocalDeterministicInsights } from '../src/core/ai-client';
 import { buildDashboardFromTable } from '../src/core/profiler';
 import type { DataTable, ExportedChartImage } from '../src/core/types';
-import { exportWorkbookToXlsx, parseXlsxBuffer } from '../src/core/xlsx-io';
+import {
+  exportWorkbookToXlsx,
+  parseXlsxAllSheets,
+  parseXlsxBuffer,
+} from '../src/core/xlsx-io';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -296,6 +300,44 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
       }
     });
     expect(foundTop30Total).toBe(true);
+  });
+
+  it('extracts all non-empty visible sheets via parseXlsxAllSheets and skips hidden or blank sheets', async () => {
+    const ExcelJSModule = await import('exceljs');
+    const ExcelJS =
+      (ExcelJSModule as unknown as { default?: typeof ExcelJSModule }).default ??
+      ExcelJSModule;
+
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('空白页');
+    const headerOnly = wb.addWorksheet('仅表头页');
+    headerOnly.addRow(['日期', '金额']);
+
+    const hidden = wb.addWorksheet('隐藏底表', { state: 'hidden' });
+    hidden.addRow(['日期', '金额']);
+    hidden.addRow(['2026-01-01', 99999]);
+
+    const jan = wb.addWorksheet('1月华东');
+    jan.addRow(['日期', '渠道', '销售额']);
+    jan.addRow(['2026-01-10', '抖音', 1200]);
+    jan.addRow(['2026-01-11', '天猫', 1800]);
+
+    const feb = wb.addWorksheet('2月华东');
+    feb.addRow(['日期', '渠道', '销售额']);
+    feb.addRow(['2026-02-10', '抖音', 2500]);
+
+    const raw = await wb.xlsx.writeBuffer();
+    const u8 = new Uint8Array(raw as ArrayBufferLike);
+    const copy = new Uint8Array(u8.byteLength);
+    copy.set(u8);
+
+    const sheets = await parseXlsxAllSheets(copy.buffer, '华东月报.xlsx');
+    expect(sheets).toHaveLength(2);
+    expect(sheets.map((s) => s.sheetName)).toEqual(['1月华东', '2月华东']);
+    expect(sheets[0].table.rows).toHaveLength(2);
+    expect(sheets[1].table.rows).toHaveLength(1);
+    expect(sheets[0].table.sourceName).toContain('1月华东');
+    expect(sheets[1].table.sourceName).toContain('2月华东');
   });
 });
 

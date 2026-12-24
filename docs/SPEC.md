@@ -175,3 +175,27 @@
 ### 10.3 渐进填数 UI 与 `0.5x` 慢放控制（`src/ui/`）
 - Ribbon 倍速控件扩展为 `0.5x / 1x / 1.5x / 2x`，品牌徽章更新为「多智能体协同表格看板」；
 - `renderSheetTable()` 与 `populateCellContent()` 支持 `filledRows` 渐进填数骨架（`.cell-unfilled` 与 `.cell-just-filled`），`.chart-card.is-pending` 采用清爽虚线网格占位槽；极速模式、`prefers-reduced-motion` 及跳至 Act 2/3 时确定性补齐全部可见行，绝不残留空白骨架格。
+
+---
+
+## 11. M5 增量细化契约（v1.5 追加）
+
+### 11.1 M4 真机动画与窄屏体验收口
+- **`SwarmCanvasEngine`（`src/engines/swarm-canvas.ts`）**：`DRAW_CHART` 实时像素尺寸微标 `bx` 下限钳制 `Math.max(boxX + 4, ...)` 防起拖初段左溢；`completePlayback()` 清屏延时调整为 `Math.ceil(380 / this.speed)` 保证 `0.5x` 慢放淡出完整。
+- **工作台交互（`src/ui/app.ts`）**：`scheduledCleanKeys` 提升为闭包级 `Set<string>` 实现 `revealRowInTable()` $O(1)$ 查询；`scrollCellIntoSheetView(el, verticalOnly)` 在 `< 768px` 手机窄屏对 `FILL_CELL` 优先定位当前横向可见列并仅做垂直滚动，消除双工位并发录入左右抽搐；`resolveSecondaryRect()` 在指标列全部处于横向视口外时先对齐首行单元格居中后再测量列选区矩形。
+
+### 11.2 多文件 / 多 Sheet 导入与核心类型扩展（`src/core/types.ts`、`src/core/xlsx-io.ts`、`src/worker/`）
+- 在 100% 向后兼容 M0~M4 契约的基础上新增：`WorkspaceTableItem`、`TableAppendResult`、`JoinCandidate`、`TableJoinResult`、`BatchFileInput`、`BatchIngestSheetResult`、`BatchIngestOutput` 与 `ComputeWorkerRequest` / `ComputeWorkerResponse` 的 `batch-inputs` 原子批量分支。
+- `parseXlsxAllSheets(buffer, sourceName)` 懒加载 ExcelJS 遍历所有非隐藏非空有效工作表，展平合并单元格并逐表调用 `buildTableFromMatrix()` 清洗，保留原有 `parseXlsxBuffer()` 不变。
+- `executeBatchIngest()` 与 `ComputeClient.parseBatchInputs()` 分配单一 `requestId` 原子执行整批 CSV/XLSX 解析，单文件损坏记入 `failedFiles` 不中断合法文件，并在 `singlefile` 离线模式下自动异步回退主线程。
+
+### 11.3 纯 TS 多表融合引擎（`src/core/multi-table.ts`，纯 TS 无 DOM）
+- `computeSchemaOverlap(tables)`：按标准化列名（`trim().toLowerCase()`）计算多表平均 Jaccard 列重合度（`0..1`）。
+- `appendTables(items, options?)`：求列并集（首表列序优先）、安全合并类型（`currency + number → currency`，与文本混用退化为 `string`）、缺失列补 `null` 并标 `nullable: true`、可选首列自动插 `来源表`（冲突自动重命名 `来源表_合并`）、按累计 `rowOffset` 与新列键重映射非 `header_skip` `auditLogs`（上限 5000 条）。
+- `suggestJoinCandidates(left, right)`：排除纯空列/货币/百分比/浮点/布尔列，采样左表前 500 行计算右表命中率并结合列名相似度返回 Top 5 候选关联键。
+- `joinTables(left, right, options)`：执行严格保持左表行数的确定性 **Left Join**；忽略空键，右表重复键仅保留首条匹配并累计 `duplicateRightKeys` + 写入警告防金额翻倍；重名右表列追加 `(${shortRightName})` 去重并重映射左表 `auditLogs`。
+
+### 11.4 多表工作区与融合中心 UI（`src/ui/`）
+- 支持 `fileInput.multiple = true`、多文件全窗口拖拽与连续「+ 追加导入更多表」（工作区上限 12 张表，单文件 ≤ 20MB、单次总计 ≤ 50MB）；当单次导入产出 ≥ 2 张表且列重合度 ≥ 0.6 时在 `ingestBanner` 提供「一键纵向合并这 N 张表」快捷操作。
+- Ribbon 新增「多表融合」按钮及数量徽章，弹窗集成「已载入数据表清单」「纵向追加合并（Append）」与「跨表关联（Left Join）」三区块，合并/关联结果表无缝接入渐进演出、口径微调、脱敏 AI 洞察与三页式 `.xlsx` / PNG / HTML 导出。
+
