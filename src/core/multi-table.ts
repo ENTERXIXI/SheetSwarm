@@ -137,6 +137,7 @@ export function appendTables(
     normLabel: string;
     label: string;
     type: ColumnType;
+    fallbackType: ColumnType;
     nullable: boolean;
     sourceTableCount: number;
     typeCoerced: boolean;
@@ -149,13 +150,22 @@ export function appendTables(
   items.forEach((item, itemIdx) => {
     for (const col of item.table.columns) {
       const norm = normalizeHeaderName(col.label) || col.key.toLowerCase();
+      const isAllNullCol = item.table.rows.every(
+        (r) =>
+          r[col.key] === null ||
+          r[col.key] === undefined ||
+          r[col.key] === '',
+      );
+      const effectiveType: ColumnType = isAllNullCol ? 'unknown' : col.type;
+
       let draft = draftByNorm.get(norm);
       if (!draft) {
         draft = {
           normLabel: norm,
           label: col.label.trim() || col.key,
-          type: col.type,
-          nullable: Boolean(col.nullable),
+          type: effectiveType,
+          fallbackType: col.type,
+          nullable: Boolean(col.nullable) || isAllNullCol,
           sourceTableCount: 0,
           typeCoerced: false,
           byItemIndex: new Map<number, string>(),
@@ -163,12 +173,17 @@ export function appendTables(
         draftByNorm.set(norm, draft);
         unionDrafts.push(draft);
       } else {
-        const mergedType = mergeColumnTypes(draft.type, col.type);
-        if (mergedType !== draft.type && mergedType === 'string') {
+        const mergedType = mergeColumnTypes(draft.type, effectiveType);
+        if (
+          draft.type !== 'unknown' &&
+          effectiveType !== 'unknown' &&
+          draft.type !== effectiveType &&
+          mergedType === 'string'
+        ) {
           draft.typeCoerced = true;
         }
         draft.type = mergedType;
-        if (col.nullable) {
+        if (col.nullable || isAllNullCol) {
           draft.nullable = true;
         }
       }
@@ -186,6 +201,9 @@ export function appendTables(
   let hasPartialColumns = false;
   let coercedCount = 0;
   for (const d of unionDrafts) {
+    if (d.type === 'unknown') {
+      d.type = d.fallbackType;
+    }
     if (d.sourceTableCount < items.length) {
       d.nullable = true;
       hasPartialColumns = true;
@@ -247,6 +265,8 @@ export function appendTables(
     nextColIdx++;
   }
 
+  const colByKey = new Map<string, ColumnMeta>(columns.map((c) => [c.key, c]));
+
   const rows: Record<string, CellValue>[] = [];
   const auditLogs: CleanAuditEntry[] = [];
   let rowOffset = 0;
@@ -257,7 +277,7 @@ export function appendTables(
       const oldKey = draft.byItemIndex.get(itemIdx);
       const newKey = draftNewKey.get(draft);
       if (oldKey && newKey) {
-        const meta = columns.find((c) => c.key === newKey);
+        const meta = colByKey.get(newKey);
         if (meta) {
           oldKeyToNewCol.set(oldKey, meta);
         }
@@ -280,7 +300,7 @@ export function appendTables(
         const coerced = coerceCellForMergedType(srcRow[oldKey], draft.type);
         mergedRow[newKey] = coerced;
         if (coerced === null) {
-          const meta = columns.find((c) => c.key === newKey);
+          const meta = colByKey.get(newKey);
           if (meta) {
             meta.nullable = true;
           }

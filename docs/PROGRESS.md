@@ -115,4 +115,9 @@
 - [x] **Worker 原子批量管线**（`src/worker/pipeline.ts`、`src/worker/compute.worker.ts`、`src/worker/client.ts`）：新增 `executeBatchIngest()` 与 `ComputeClient.parseBatchInputs()`，单 `requestId` 原子批量解析、单文件异常隔离、支持 `singlefile` 主线程异步回退
 - [x] **多表工作区与融合中心 UI**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：支持多文件选择与拖拽（单文件 ≤ 20MB、单次总计 ≤ 50MB、工作区上限 12 张表）、高重合度 ≥ 0.6 一键纵向合并快捷按钮、Ribbon「多表融合」徽章与全响应式工作区/Append/Left Join 弹窗，结果表无缝衔接演出/口径微调/脱敏 AI/三页式导出
 - [x] **单测与双产物校验**：新增 `tests/multi-table.test.ts`，扩展 `tests/xlsx-io.test.ts` 与 `tests/worker-client.test.ts`，确认 `tests/core-boundary.test.ts` 与全部单测通过，增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+- [x] **M5 审查收口整改（`fix(m5)`）**：
+  - `src/ui/styles.css`：将 `@media (max-width: 767px)` 中的 `.fusion-modal` / `.fusion-two-col` / `.fusion-section-head` / `.fusion-pane-foot` / `.fusion-list-actions` 移动至 M5 基础桌面样式之后的末尾媒体查询块，恢复手机端底部弹层与单列堆叠排版
+  - `src/core/multi-table.ts` & `tests/multi-table.test.ts`：`appendTables()` 将全空子表列在类型合并阶段视为 `'unknown'`，避免把其他子表数值/币种/日期列误降级为 `'string'` 或误报 `APPEND_TYPE_COERCED`；提前构建 `colByKey` Map 消除内层 `columns.find(...)` 循环，并补齐正反序回归单测
+  - `src/ui/app.ts`：`runAppendOperation()` / `runJoinOperation()` 改为先入工作区并同步去重名 `sourceName` 再调用 `buildDashboardFromTable()`；`ingestFiles()` 在多表融合弹窗打开态（`fusionOpen === true`）追加导入时仅写入工作区、刷新 `syncFusionUi(true)` 与顶部状态栏，不打断弹窗也不在背后抢播动画
+
 

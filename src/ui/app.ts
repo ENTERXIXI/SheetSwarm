@@ -1087,7 +1087,6 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         mergedName,
         addSourceColumn,
       });
-      const dashboard = buildDashboardFromTable(appendRes.table);
       const created = addWorkspaceItem(
         {
           name: appendRes.table.sourceName,
@@ -1103,6 +1102,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         return;
       }
       created.table = { ...created.table, sourceName: created.name };
+      const dashboard = buildDashboardFromTable(created.table);
 
       closeFusionModal();
       activateWorkspaceItem(created, dashboard, { showDefault: false });
@@ -1138,7 +1138,6 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         rightKey,
         mergedName: customName,
       });
-      const dashboard = buildDashboardFromTable(joinRes.table);
       const created = addWorkspaceItem(
         {
           name: joinRes.table.sourceName,
@@ -1154,6 +1153,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         return;
       }
       created.table = { ...created.table, sourceName: created.name };
+      const dashboard = buildDashboardFromTable(created.table);
 
       closeFusionModal();
       activateWorkspaceItem(created, dashboard, { showDefault: false });
@@ -1351,6 +1351,29 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         return;
       }
 
+      const fusionOpen = dom.fusionModal.classList.contains('is-open');
+      if (fusionOpen) {
+        syncFusionUi(true);
+        const totalRows = newlyAdded.reduce(
+          (acc, it) => acc + it.table.rows.length,
+          0,
+        );
+        dom.statusText.textContent =
+          failNotes.length > 0
+            ? `已追加 ${newlyAdded.length} 张表至工作区（共 ${workspaceTables.length} 张），部分跳过`
+            : `已追加 ${newlyAdded.length} 张表至工作区（+${totalRows.toLocaleString('en-US')} 行 · 共 ${workspaceTables.length} 张）`;
+        setInstantReadyFormula();
+        if (failNotes.length > 0) {
+          showIngestBanner(
+            dom,
+            'warn',
+            `已追加 ${newlyAdded.length} 张表`,
+            `已载入多表工作区，部分跳过：${failNotes.join('；')}`,
+          );
+        }
+        return;
+      }
+
       const primaryItem = newlyAdded[0];
       const primarySheet = batchResult.sheets[0];
 
@@ -1379,8 +1402,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
         };
       }
 
-      const fusionOpen = dom.fusionModal.classList.contains('is-open');
-      activateWorkspaceItem(primaryItem, primarySheet.dashboard, {
+      const primaryDashboard =
+        primaryItem.name === primarySheet.table.sourceName
+          ? primarySheet.dashboard
+          : buildDashboardFromTable(primaryItem.table);
+
+      activateWorkspaceItem(primaryItem, primaryDashboard, {
         showDefault: newlyAdded.length === 1 && failNotes.length === 0,
         action: bannerAction,
       });
@@ -1406,10 +1433,6 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
           msgParts.join(' · '),
           bannerAction,
         );
-      }
-
-      if (fusionOpen) {
-        syncFusionUi(true);
       }
     } catch (err) {
       const msg =

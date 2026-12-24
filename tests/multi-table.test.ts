@@ -170,6 +170,67 @@ describe('M5 multi-table fusion engine (multi-table.ts)', () => {
     expect(dashboard.metrics[0].value).toBe(6500);
   });
 
+  it('preserves currency type without APPEND_TYPE_COERCED when another sub-table has an all-null column typed as string', () => {
+    const jan: DataTable = {
+      sourceName: '1月.csv',
+      columns: [
+        { key: 'col_1', label: '渠道', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '退款金额', type: 'currency', originalIndex: 1 },
+      ],
+      rows: [
+        { col_1: '抖音', col_2: 120.5 },
+        { col_1: '天猫', col_2: 80 },
+      ],
+      auditLogs: [],
+    };
+    const feb: DataTable = {
+      sourceName: '2月.csv',
+      columns: [
+        { key: 'col_1', label: '渠道', type: 'string', originalIndex: 0 },
+        {
+          key: 'col_2',
+          label: '退款金额',
+          type: 'string',
+          originalIndex: 1,
+          nullable: true,
+        },
+      ],
+      rows: [
+        { col_1: '抖音', col_2: null },
+        { col_1: '京东', col_2: null },
+      ],
+      auditLogs: [],
+    };
+
+    const resForward = appendTables([
+      makeWorkspaceItem('w1', '1月', jan),
+      makeWorkspaceItem('w2', '2月', feb),
+    ]);
+    const refundColForward = resForward.table.columns.find(
+      (c) => c.label === '退款金额',
+    )!;
+    expect(refundColForward.type).toBe('currency');
+    expect(refundColForward.nullable).toBe(true);
+    expect(
+      resForward.warnings.some((w) => w.code === 'APPEND_TYPE_COERCED'),
+    ).toBe(false);
+    expect(resForward.table.rows[0][refundColForward.key]).toBe(120.5);
+    expect(resForward.table.rows[2][refundColForward.key]).toBeNull();
+
+    // Reverse order (all-null table first) should equally preserve currency
+    const resReverse = appendTables([
+      makeWorkspaceItem('w2', '2月', feb),
+      makeWorkspaceItem('w1', '1月', jan),
+    ]);
+    const refundColReverse = resReverse.table.columns.find(
+      (c) => c.label === '退款金额',
+    )!;
+    expect(refundColReverse.type).toBe('currency');
+    expect(
+      resReverse.warnings.some((w) => w.code === 'APPEND_TYPE_COERCED'),
+    ).toBe(false);
+  });
+
   it('throws readable Chinese error when appending fewer than 2 tables', () => {
     const single: DataTable = {
       sourceName: 'only.csv',
