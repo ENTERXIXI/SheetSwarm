@@ -1749,8 +1749,14 @@ body {
 
 @media (max-width: 767px) {
   .export-menu {
-    right: auto;
-    left: 0;
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: calc(48px + env(safe-area-inset-bottom, 0px));
+    min-width: 0;
+    max-width: none;
+    width: auto;
   }
 
   .mapping-drawer {

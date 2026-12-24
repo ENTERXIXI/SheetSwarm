@@ -55,6 +55,35 @@ function wrapLines(
   return lines;
 }
 
+function truncateTextToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string {
+  if (!text || maxWidth <= 0) {
+    return '';
+  }
+  if (ctx.measureText(text).width <= maxWidth) {
+    return text;
+  }
+  const ellipsis = '…';
+  if (ctx.measureText(ellipsis).width > maxWidth) {
+    return '';
+  }
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = `${text.slice(0, mid)}${ellipsis}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return `${text.slice(0, low)}${ellipsis}`;
+}
+
 function loadImage(dataUrl: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -63,6 +92,8 @@ function loadImage(dataUrl: string): Promise<HTMLImageElement | null> {
     img.src = dataUrl;
   });
 }
+
+const MAX_SAFE_CANVAS_PIXELS = 14_000_000;
 
 /**
  * Render a high-DPI long dashboard PNG image Blob using native Canvas 2D.
@@ -78,7 +109,6 @@ export async function exportDashboardToLongPng(
   const pad = 32;
   const contentWidth = logicalWidth - pad * 2;
   const gap = 18;
-  const pixelRatio = 2;
   const fontSans =
     '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif';
 
@@ -151,8 +181,19 @@ export async function exportDashboardToLongPng(
     footerH +
     pad;
 
+  // Guard against iOS Safari 16.7M canvas pixel limit (cap at 14M pixels)
+  const logicalPixels = logicalWidth * totalHeight;
+  const pixelRatio =
+    logicalPixels * 4 <= MAX_SAFE_CANVAS_PIXELS
+      ? 2
+      : Math.max(
+          1,
+          Math.floor(Math.sqrt(MAX_SAFE_CANVAS_PIXELS / Math.max(logicalPixels, 1)) * 10) /
+            10,
+        );
+
   const canvas = document.createElement('canvas');
-  canvas.width = logicalWidth * pixelRatio;
+  canvas.width = Math.round(logicalWidth * pixelRatio);
   canvas.height = Math.ceil(totalHeight * pixelRatio);
 
   const ctx = canvas.getContext('2d');
@@ -175,22 +216,31 @@ export async function exportDashboardToLongPng(
   ctx.fillStyle = heroGrad;
   ctx.fill();
 
+  // Measure right badge first so left title/meta never overlap it
+  const badgeText = 'SheetSwarm · 100% 本地确定性计算';
+  ctx.font = `600 12px ${fontSans}`;
+  const badgeW = ctx.measureText(badgeText).width + 26;
+  const heroTextMaxW = Math.max(240, contentWidth - badgeW - 64);
+
   ctx.fillStyle = '#ffffff';
   ctx.font = `700 24px ${fontSans}`;
-  ctx.fillText(dashboard.title, pad + 26, y + 46);
+  ctx.fillText(
+    truncateTextToWidth(ctx, dashboard.title, heroTextMaxW),
+    pad + 26,
+    y + 46,
+  );
 
   ctx.fillStyle = '#cbd5e1';
   ctx.font = `400 13.5px ${fontSans}`;
+  const heroMetaText = `数据源：${table.sourceName}  ·  ${dashboard.rowCount.toLocaleString('en-US')} 行 × ${dashboard.columnCount} 列  ·  导出时间：${exportedAt}`;
   ctx.fillText(
-    `数据源：${table.sourceName}  ·  ${dashboard.rowCount.toLocaleString('en-US')} 行 × ${dashboard.columnCount} 列  ·  导出时间：${exportedAt}`,
+    truncateTextToWidth(ctx, heroMetaText, heroTextMaxW),
     pad + 26,
     y + 78,
   );
 
   // Right badge
-  const badgeText = 'SheetSwarm · 100% 本地确定性计算';
   ctx.font = `600 12px ${fontSans}`;
-  const badgeW = ctx.measureText(badgeText).width + 26;
   drawRoundedRect(ctx, pad + contentWidth - badgeW - 22, y + 36, badgeW, 34, 17);
   ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
   ctx.fill();
@@ -206,6 +256,7 @@ export async function exportDashboardToLongPng(
   const kpiList = dashboard.metrics.slice(0, 4);
   const kpiCount = Math.max(kpiList.length, 1);
   const kpiCardW = (contentWidth - gap * (kpiCount - 1)) / kpiCount;
+  const kpiTextMaxW = Math.max(80, kpiCardW - 32);
 
   kpiList.forEach((metric, idx) => {
     const x = pad + idx * (kpiCardW + gap);
@@ -218,21 +269,24 @@ export async function exportDashboardToLongPng(
 
     ctx.fillStyle = '#475569';
     ctx.font = `600 13px ${fontSans}`;
-    ctx.fillText(metric.label, x + 16, y + 30);
+    ctx.fillText(truncateTextToWidth(ctx, metric.label, kpiTextMaxW), x + 16, y + 30);
 
     ctx.fillStyle = '#0f172a';
     ctx.font = `700 24px ${fontSans}`;
-    ctx.fillText(metric.formattedValue, x + 16, y + 68);
+    ctx.fillText(
+      truncateTextToWidth(ctx, metric.formattedValue, kpiTextMaxW),
+      x + 16,
+      y + 68,
+    );
 
     if (metric.formula) {
       ctx.fillStyle = '#2563eb';
       ctx.font = `500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-      const maxFormulaChars = 30;
-      const formulaText =
-        metric.formula.length > maxFormulaChars
-          ? `${metric.formula.slice(0, maxFormulaChars - 1)}…`
-          : metric.formula;
-      ctx.fillText(formulaText, x + 16, y + 94);
+      ctx.fillText(
+        truncateTextToWidth(ctx, metric.formula, kpiTextMaxW),
+        x + 16,
+        y + 94,
+      );
     }
   });
 
@@ -258,7 +312,11 @@ export async function exportDashboardToLongPng(
   for (const block of insightEntries) {
     ctx.fillStyle = '#1d4ed8';
     ctx.font = `700 13.5px ${fontSans}`;
-    ctx.fillText(`● ${block.title}`, pad + 20, iy);
+    ctx.fillText(
+      truncateTextToWidth(ctx, `● ${block.title}`, contentWidth - 40),
+      pad + 20,
+      iy,
+    );
     iy += 22;
 
     ctx.fillStyle = '#334155';
@@ -276,9 +334,14 @@ export async function exportDashboardToLongPng(
 
   // 4. Charts 2-Column Grid
   if (readyCharts.length > 0) {
+    const chartTextMaxW = Math.max(120, cardW - 32);
     ctx.fillStyle = '#0f172a';
     ctx.font = `700 15px ${fontSans}`;
-    ctx.fillText(`可视化看板图表（共 ${readyCharts.length} 张 · 2x Retina 导出）`, pad + 4, y + 22);
+    ctx.fillText(
+      `可视化看板图表（共 ${readyCharts.length} 张 · ${pixelRatio}x 高清导出）`,
+      pad + 4,
+      y + 22,
+    );
     y += 38;
 
     readyCharts.forEach(({ spec, image }, idx) => {
@@ -296,12 +359,20 @@ export async function exportDashboardToLongPng(
 
       ctx.fillStyle = '#0f172a';
       ctx.font = `700 14px ${fontSans}`;
-      ctx.fillText(spec.title, cx + 16, cy + 28);
+      ctx.fillText(
+        truncateTextToWidth(ctx, spec.title, chartTextMaxW),
+        cx + 16,
+        cy + 28,
+      );
 
       if (spec.subtitle) {
         ctx.fillStyle = '#64748b';
         ctx.font = `400 11.5px ${fontSans}`;
-        ctx.fillText(spec.subtitle, cx + 16, cy + 48);
+        ctx.fillText(
+          truncateTextToWidth(ctx, spec.subtitle, chartTextMaxW),
+          cx + 16,
+          cy + 48,
+        );
       }
 
       ctx.drawImage(image, cx + 14, cy + 58, chartImgW, chartImgH);
@@ -315,7 +386,11 @@ export async function exportDashboardToLongPng(
   ctx.font = `400 12px ${fontSans}`;
   ctx.textAlign = 'center';
   ctx.fillText(
-    `SheetSwarm · 本地浏览器原生合成长图 · 原始明细零上传 · ${exportedAt}`,
+    truncateTextToWidth(
+      ctx,
+      `SheetSwarm · 本地浏览器原生合成长图 · 原始明细零上传 · ${exportedAt}`,
+      contentWidth,
+    ),
     logicalWidth / 2,
     y + 24,
   );

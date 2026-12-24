@@ -135,11 +135,11 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
       columns: [
         { key: 'col_1', label: '渠道', type: 'string', originalIndex: 0 },
         { key: 'col_2', label: '销售额', type: 'currency', originalIndex: 1 },
-        { key: 'col_3', label: '备注', type: 'string', originalIndex: 2 },
+        { key: 'col_3', label: '=备注', type: 'string', originalIndex: 2 },
       ],
       rows: [
-        { col_1: '"星耀"直播', col_2: 12000, col_3: '=CMD|\' /C calc\'!A0' },
-        { col_1: '"星耀"直播', col_2: 8000, col_3: '+SUM(1,2)' },
+        { col_1: '"星耀"*24h?~直播', col_2: 12000, col_3: '=CMD|\' /C calc\'!A0' },
+        { col_1: '"星耀"*24h?~直播', col_2: 8000, col_3: '+SUM(1,2)' },
         { col_1: '天猫旗舰', col_2: 15000, col_3: '正常订单' },
       ],
       auditLogs: [
@@ -192,16 +192,17 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
       '03_可视化看板',
     ]);
 
-    // Sheet 1 assertions: frozen row 1, autoFilter, formula-injection escaping
+    // Sheet 1 assertions: frozen row 1, autoFilter, formula-injection escaping on header & cells
     const s1 = wb.getWorksheet('01_清洗后明细')!;
     expect(s1.views[0]?.state).toBe('frozen');
     expect((s1.views[0] as { ySplit?: number }).ySplit).toBe(1);
     expect(s1.autoFilter).toBeDefined();
+    expect(s1.getRow(1).getCell(3).value).toBe("'=备注");
     expect(s1.getRow(2).getCell(3).value).toBe("'=CMD|' /C calc'!A0");
     expect(s1.getRow(3).getCell(3).value).toBe("'+SUM(1,2)");
     expect(s1.getRow(4).getCell(3).value).toBe('正常订单');
 
-    // Sheet 2 assertions: real cross-sheet SUM, SUMIF (with escaped double quotes), COUNTIF, and cached results
+    // Sheet 2 assertions: real cross-sheet SUM, SUMIF (with escaped ~, *, ? wildcards & double quotes), COUNTIF, and cached results
     const s2 = wb.getWorksheet('02_智能汇总分析')!;
     const formulas: Array<{ formula: string; result: unknown }> = [];
     s2.eachRow((row) => {
@@ -218,16 +219,20 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
     );
     expect(kpiSum).toBeDefined();
 
+    const escapedCriteriaToken = '"""星耀""~*24h~?~~直播"';
     const quotedSumIf = formulas.find(
       (f) =>
         f.formula.includes('SUMIF(') &&
-        f.formula.includes('"""星耀""直播"') &&
+        f.formula.includes(escapedCriteriaToken) &&
         f.result === 20000,
     );
     expect(quotedSumIf).toBeDefined();
 
     const countIf = formulas.find(
-      (f) => f.formula.includes('COUNTIF(') && f.result === 2,
+      (f) =>
+        f.formula.includes('COUNTIF(') &&
+        f.formula.includes(escapedCriteriaToken) &&
+        f.result === 2,
     );
     expect(countIf).toBeDefined();
 
@@ -250,6 +255,47 @@ describe('L1 lazy XLSX reader (xlsx-io.ts)', () => {
     });
     expect(s3Text).toContain('核心盘面总览');
     expect(s3Text).toContain('渠道占比环图');
+  });
+
+  it('labels Sheet 2 summary bottom row as Top 30 合计 when distinct categories exceed 30', async () => {
+    const rows = Array.from({ length: 35 }, (_, idx) => ({
+      col_1: `商户_${idx + 1}`,
+      col_2: 100 + idx,
+    }));
+    const table: DataTable = {
+      sourceName: 'many-merchants.csv',
+      columns: [
+        { key: 'col_1', label: '商户', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '金额', type: 'currency', originalIndex: 1 },
+      ],
+      rows,
+      auditLogs: [],
+    };
+    const dashboard = buildDashboardFromTable(table);
+    const bytes = await exportWorkbookToXlsx({
+      table,
+      dashboard,
+      chartImages: [],
+      insights: buildLocalDeterministicInsights(dashboard),
+    });
+
+    const ExcelJSModule = await import('exceljs');
+    const ExcelJS =
+      (ExcelJSModule as unknown as { default?: typeof ExcelJSModule }).default ??
+      ExcelJSModule;
+    const wb = new ExcelJS.Workbook();
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    await wb.xlsx.load(copy.buffer);
+
+    const s2 = wb.getWorksheet('02_智能汇总分析')!;
+    let foundTop30Total = false;
+    s2.eachRow((row) => {
+      if (row.getCell(1).value === 'Top 30 合计') {
+        foundTop30Total = true;
+      }
+    });
+    expect(foundTop30Total).toBe(true);
   });
 });
 

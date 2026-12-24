@@ -81,8 +81,15 @@
   - `src/core/html-snapshot.ts`：实现严格 `escapeHtml` 防 XSS、零外链的单文件离线 HTML 报告生成器
   - `src/engines/png-exporter.ts`：使用原生 Canvas 2D 零依赖合成高质感 2x 长图 PNG `Blob`
 - [x] **UI 全链路交互联调**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon 新增「口径微调」滑出抽屉、「AI 洞察」弹窗（本地摘要 + 折叠配置区 + DeepSeek/OpenAI/Ollama 预设 + 显式 `localStorage` 记忆与清除密钥 + 流式输出与中止）、「导出交付」三项一键下载下拉菜单（状态进度胶囊 + `setTimeout(..., 1000)` 释放 Object URL），切预设/导入新表自动重置口径与 AI 缓存
-- [x] **全量 Vitest 单测覆盖**：补齐 `tests/adapter.test.ts`、`tests/profiler.test.ts`、`tests/xlsx-io.test.ts`、`tests/worker-client.test.ts`，新增 `tests/ai-client.test.ts` 与 `tests/html-snapshot.test.ts`（9 个测试文件共 32 项单测全部通过，含 `tests/core-boundary.test.ts` 架构红线守卫）
+- [x] **全量 Vitest 单测覆盖**：补齐 `tests/adapter.test.ts`、`tests/profiler.test.ts`、`tests/xlsx-io.test.ts`、`tests/worker-client.test.ts`，新增 `tests/ai-client.test.ts` 与 `tests/html-snapshot.test.ts`（9 个测试文件共 33 项单测全部通过，含 `tests/core-boundary.test.ts` 架构红线守卫）
 - [x] 增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile` 双产物校验
+- [x] **M3 发布前收口整改（`fix(m3)`）**：
+  - `src/engines/png-exporter.ts`：新增 `truncateTextToWidth()` 防止横幅标题（预留徽章宽度）/元数据/KPI/图表标题溢出，并将最终画布总像素钳制在 `<= 14_000_000`（超长图平滑降档 `pixelRatio`），规避 iOS Safari 16.7M 像素上限
+  - `src/ui/styles.css`：手机窄屏（`max-width: 767px`）将 `.export-menu` 调整为底部视口安全 `fixed` 弹层，消除 390px 屏幕右侧裁切
+  - `src/ui/app.ts` & `src/core/ai-client.ts`：AI 流式回调与异常处理增加 `activeAiAbort !== controller` 竞态防卫；非 SSE 流式读取新增 `< 65536` 字符 `rawFallback` 缓冲，兼容无 `application/json` 响应头的多行 JSON 代理
+  - `src/core/presets.ts`：为 `ecommerce` 与 `personal-ledger` 预设补齐 `resolvedMapping`，首屏打开「口径微调」抽屉直接回显生效列
+  - `src/core/xlsx-io.ts` & `tests/xlsx-io.test.ts`：Sheet 1 表头同步执行 `sanitizeExcelTextCell` 防注入；`SUMIF`/`COUNTIF` 条件新增 `~`/`*`/`?` 通配符转义；超 30 类目底部行标为 `Top 30 合计` 并防卫空汇总表公式引用，补齐单测断言
+
 
 
 

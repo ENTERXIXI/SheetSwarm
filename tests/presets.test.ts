@@ -22,11 +22,23 @@ describe('deterministic preset engine (Node environment)', () => {
     expect(eco.table.rows).toHaveLength(18);
     expect(eco.table.columns).toHaveLength(9);
     expect(eco.table.auditLogs.length).toBeGreaterThanOrEqual(4);
+    expect(eco.dashboard.resolvedMapping).toEqual({
+      primaryMetricKey: 'gmv',
+      secondaryMetricKey: 'profit',
+      primaryDimensionKey: 'region',
+      secondaryDimensionKey: 'channel',
+    });
 
     const ledger = getPresetBundle('personal-ledger');
     expect(ledger.table.rows).toHaveLength(18);
     expect(ledger.table.columns).toHaveLength(6);
     expect(ledger.table.auditLogs.length).toBeGreaterThanOrEqual(4);
+    expect(ledger.dashboard.resolvedMapping).toEqual({
+      primaryMetricKey: 'amount',
+      secondaryMetricKey: null,
+      primaryDimensionKey: 'account',
+      secondaryDimensionKey: 'category',
+    });
   });
 
   it('computes ecommerce metrics and all chart aggregations strictly from table.rows', () => {

@@ -423,6 +423,10 @@ export function sanitizeExcelTextCell(value: string): string {
   return value;
 }
 
+function escapeExcelCriteriaWildcards(value: string): string {
+  return value.replace(/~/g, '~~').replace(/\*/g, '~*').replace(/\?/g, '~?');
+}
+
 function escapeExcelFormulaString(value: string): string {
   return value.replace(/"/g, '""');
 }
@@ -610,11 +614,13 @@ export async function exportWorkbookToXlsx(
   }
 
   const colWidths = table.columns.map((c) =>
-    Math.max(12, estimateDisplayWidth(c.label) + 4),
+    Math.max(12, estimateDisplayWidth(sanitizeExcelTextCell(c.label)) + 4),
   );
 
-  // Header Row
-  const headerRow = sheet1.addRow(table.columns.map((c) => c.label));
+  // Header Row (also sanitized against formula injection)
+  const headerRow = sheet1.addRow(
+    table.columns.map((c) => sanitizeExcelTextCell(c.label)),
+  );
   headerRow.height = 24;
   table.columns.forEach((col, idx) => {
     const isNum =
@@ -848,9 +854,13 @@ export async function exportWorkbookToXlsx(
     .sort((a, b) => Math.abs(b.scaledSum) - Math.abs(a.scaledSum) || b.count - a.count)
     .slice(0, 30);
 
+  const hasSummaryRows = topCategories.length > 0;
   const firstSummaryRow = summaryBannerRowNum + 2;
-  const lastSummaryRow = firstSummaryRow + Math.max(topCategories.length - 1, 0);
-  const totalRowNum = lastSummaryRow + 1;
+  const lastSummaryRow = hasSummaryRows
+    ? firstSummaryRow + topCategories.length - 1
+    : firstSummaryRow;
+  const totalRowNum = hasSummaryRows ? lastSummaryRow + 1 : firstSummaryRow;
+  const totalRowLabel = grouped.size > 30 ? 'Top 30 合计' : '总计';
 
   const totalCount = topCategories.reduce((acc, item) => acc + item.count, 0);
   const totalScaledSum = topCategories.reduce((acc, item) => acc + item.scaledSum, 0);
@@ -864,7 +874,9 @@ export async function exportWorkbookToXlsx(
 
   topCategories.forEach((item, idx) => {
     const rNum = firstSummaryRow + idx;
-    const escapedCriteria = escapeExcelFormulaString(item.criteriaValue);
+    const escapedCriteria = escapeExcelFormulaString(
+      escapeExcelCriteriaWildcards(item.criteriaValue),
+    );
     const sumValue = round4(item.scaledSum / SCALE_FACTOR);
     const shareResult =
       Math.abs(totalSumValue) > 1e-9 ? round4(sumValue / totalSumValue) : 0;
@@ -907,19 +919,23 @@ export async function exportWorkbookToXlsx(
     });
   });
 
-  // Total Row
+  // Total Row (guards empty summary table against circular self-reference)
   const totalShareResult = Math.abs(totalSumValue) > 1e-9 ? 1 : 0;
   const totalAvgResult = totalCount > 0 ? round4(totalSumValue / totalCount) : 0;
-  const totalRow = sheet2.addRow([
-    '总计',
-    { formula: `SUM(B${firstSummaryRow}:B${lastSummaryRow})`, result: totalCount },
-    { formula: `SUM(C${firstSummaryRow}:C${lastSummaryRow})`, result: totalSumValue },
-    { formula: `SUM(D${firstSummaryRow}:D${lastSummaryRow})`, result: totalShareResult },
-    {
-      formula: `IF(B${totalRowNum}=0,0,C${totalRowNum}/B${totalRowNum})`,
-      result: totalAvgResult,
-    },
-  ]);
+  const totalRow = sheet2.addRow(
+    hasSummaryRows
+      ? [
+          totalRowLabel,
+          { formula: `SUM(B${firstSummaryRow}:B${lastSummaryRow})`, result: totalCount },
+          { formula: `SUM(C${firstSummaryRow}:C${lastSummaryRow})`, result: totalSumValue },
+          { formula: `SUM(D${firstSummaryRow}:D${lastSummaryRow})`, result: totalShareResult },
+          {
+            formula: `IF(B${totalRowNum}=0,0,C${totalRowNum}/B${totalRowNum})`,
+            result: totalAvgResult,
+          },
+        ]
+      : [totalRowLabel, 0, 0, 0, 0],
+  );
   totalRow.height = 23;
   totalRow.getCell(2).numFmt = '#,##0';
   if (metricNumFmt) {

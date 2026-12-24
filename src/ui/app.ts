@@ -1005,6 +1005,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       const finalText = await streamBusinessInsights(config, digest, {
         signal: controller.signal,
         onDelta: (chunk) => {
+          if (activeAiAbort !== controller) {
+            return;
+          }
           if (!streamed) {
             dom.aiStreamOutput.textContent = '';
           }
@@ -1013,10 +1016,16 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
           dom.aiStreamOutput.scrollTop = dom.aiStreamOutput.scrollHeight;
         },
       });
+      if (activeAiAbort !== controller) {
+        return;
+      }
       currentAiSummary = finalText;
       dom.aiStreamOutput.textContent = finalText;
       dom.aiStreamStatus.textContent = '生成完成（将随导出写入报告）';
     } catch (err) {
+      if (activeAiAbort !== controller) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'AI 洞察生成失败，请检查配置。';
       dom.aiStreamOutput.classList.add('is-error');
       dom.aiStreamOutput.textContent = msg;
@@ -1024,9 +1033,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     } finally {
       if (activeAiAbort === controller) {
         activeAiAbort = null;
+        dom.aiGenerateBtn.disabled = false;
+        dom.aiAbortBtn.disabled = true;
       }
-      dom.aiGenerateBtn.disabled = false;
-      dom.aiAbortBtn.disabled = true;
     }
   });
 

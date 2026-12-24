@@ -518,6 +518,8 @@ export async function streamBusinessInsights(
   let buffer = '';
   let fullText = '';
   let sawSsePrefix = false;
+  let rawFallback = '';
+  const MAX_FALLBACK_CHARS = 65536;
 
   try {
     while (true) {
@@ -525,7 +527,11 @@ export async function streamBusinessInsights(
       if (done) {
         break;
       }
-      buffer += decoder.decode(value, { stream: true });
+      const chunkText = decoder.decode(value, { stream: true });
+      if (!sawSsePrefix && rawFallback.length < MAX_FALLBACK_CHARS) {
+        rawFallback += chunkText.slice(0, MAX_FALLBACK_CHARS - rawFallback.length);
+      }
+      buffer += chunkText;
 
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
@@ -554,27 +560,18 @@ export async function streamBusinessInsights(
       }
     }
 
-    buffer += decoder.decode();
+    const flushed = decoder.decode();
+    if (!sawSsePrefix && flushed && rawFallback.length < MAX_FALLBACK_CHARS) {
+      rawFallback += flushed.slice(0, MAX_FALLBACK_CHARS - rawFallback.length);
+    }
+    buffer += flushed;
     const tail = buffer.trim();
-    if (tail) {
-      if (tail.startsWith('data:')) {
-        sawSsePrefix = true;
-        const payload = tail.slice(5).trim();
-        if (payload && payload !== '[DONE]') {
-          try {
-            const delta = extractDeltaFromChunk(JSON.parse(payload));
-            if (delta) {
-              fullText += delta;
-              callbacks.onDelta?.(delta);
-            }
-          } catch {
-            // ignore
-          }
-        }
-      } else if (!sawSsePrefix) {
-        // Fallback: server ignored stream:true and returned one plain JSON payload
+    if (tail && tail.startsWith('data:')) {
+      sawSsePrefix = true;
+      const payload = tail.slice(5).trim();
+      if (payload && payload !== '[DONE]') {
         try {
-          const delta = extractDeltaFromChunk(JSON.parse(tail));
+          const delta = extractDeltaFromChunk(JSON.parse(payload));
           if (delta) {
             fullText += delta;
             callbacks.onDelta?.(delta);
@@ -582,6 +579,19 @@ export async function streamBusinessInsights(
         } catch {
           // ignore
         }
+      }
+    }
+
+    if (!sawSsePrefix && rawFallback.trim()) {
+      // Fallback: server ignored stream:true and returned a single- or multi-line JSON body without application/json header
+      try {
+        const delta = extractDeltaFromChunk(JSON.parse(rawFallback.trim()));
+        if (delta) {
+          fullText += delta;
+          callbacks.onDelta?.(delta);
+        }
+      } catch {
+        // ignore
       }
     }
   } catch (err) {

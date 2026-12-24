@@ -724,6 +724,12 @@ function buildEcommercePreset(): PresetBundle {
     charts,
     events,
     degradedTwoColumnMode: false,
+    resolvedMapping: {
+      primaryMetricKey: 'gmv',
+      secondaryMetricKey: 'profit',
+      primaryDimensionKey: 'region',
+      secondaryDimensionKey: 'channel',
+    },
   };
 
   return {
@@ -1133,6 +1139,12 @@ function buildPersonalLedgerPreset(): PresetBundle {
     charts,
     events,
     degradedTwoColumnMode: false,
+    resolvedMapping: {
+      primaryMetricKey: 'amount',
+      secondaryMetricKey: null,
+      primaryDimensionKey: 'account',
+      secondaryDimensionKey: 'category',
+    },
   };
 
   return {

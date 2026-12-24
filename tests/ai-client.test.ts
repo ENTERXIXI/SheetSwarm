@@ -168,6 +168,34 @@ describe('M3 sanitized AI digest & SSE client (ai-client.ts)', () => {
     );
     expect(jsonResult).toBe('普通 JSON 洞察输出');
 
+    // 2b. Multi-line JSON body returned over text/plain stream without application/json header
+    const prettyJson = JSON.stringify(
+      { choices: [{ message: { content: '多行 JSON 代理兜底洞察' } }] },
+      null,
+      2,
+    );
+    const jsonStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(prettyJson.slice(0, 24)));
+        controller.enqueue(encoder.encode(prettyJson.slice(24)));
+        controller.close();
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(jsonStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        }),
+      ),
+    );
+    const multiLineJsonResult = await streamBusinessInsights(
+      { baseUrl: 'https://api.example.com/v1', model: 'test-model' },
+      digest,
+    );
+    expect(multiLineJsonResult).toBe('多行 JSON 代理兜底洞察');
+
     // 3. Ollama localhost network/CORS error message hint
     vi.stubGlobal(
       'fetch',
