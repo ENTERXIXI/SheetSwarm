@@ -1334,7 +1334,7 @@ export function renderSheetTable(
   anomalyMap: Map<string, FlagAnomalyEvent>,
   highlightRowIndices?: Set<number>,
   scheduledCleanKeys?: Set<string>,
-  filledRows?: Set<number>,
+  filledCells?: Set<string>,
 ): SheetRenderSummary {
   thead.innerHTML = '';
   tbody.innerHTML = '';
@@ -1427,8 +1427,6 @@ export function renderSheetTable(
     rowNumTd.textContent = String(rowIdx + 1);
     tr.appendChild(rowNumTd);
 
-    const isRowFilled = filledRows ? filledRows.has(rowIdx) : true;
-
     for (const col of table.columns) {
       const td = document.createElement('td');
       const cellKey = `${rowIdx}:${col.key}`;
@@ -1453,6 +1451,7 @@ export function renderSheetTable(
       const isCleaned =
         cleanedKeys.has(cellKey) || (audit !== undefined && !isPendingSwarmClean);
       const anomaly = anomalyMap.get(cellKey);
+      const isCellFilled = filledCells ? filledCells.has(cellKey) : true;
 
       populateCellContent(
         td,
@@ -1461,7 +1460,7 @@ export function renderSheetTable(
         audit,
         isCleaned,
         anomaly,
-        isRowFilled,
+        isCellFilled,
         false,
       );
       tr.appendChild(td);
@@ -1512,10 +1511,7 @@ export function populateCellContent(
 
   if (!isFilled) {
     td.classList.add('cell-unfilled');
-    const skeleton = document.createElement('span');
-    skeleton.className = 'cell-skeleton';
-    skeleton.setAttribute('aria-hidden', 'true');
-    td.appendChild(skeleton);
+    td.textContent = '\u00A0';
     return;
   }
 

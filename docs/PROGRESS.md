@@ -4,7 +4,7 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M5.1（多文件自动并入联合分析 + `.xlsx` 动态模块加载 Worker 回退与版本缓存过期防卫已完成实现与校验，待云端架构师审查）
+- **当前里程碑**：M6（对齐原参考视频的真实感视觉演出升级——极简无拖尾微指针 + Act 1 斜波浪一列一光标垂直逐格下落 + Act 2/3 ECharts 渐进生长且针尖贴合前沿，已完成实现与校验，待云端架构师审查）
 - **最新更新日期**：2026-12-24
 
 ---
@@ -19,7 +19,8 @@
 | **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | ✅ 已审查通过 | 收口 Commit `90fd9e1` 已通过终审，V1 正式验收 |
 | **M4** | 真实感循序渐进多光标演出重构（8 工位任务绑定 + 逐格填数 + 下拉选列算公式 + 拖拽画图框 + `0.5x` 慢放） | ✅ 已审查通过 | Commit `ef5923a` 已通过审查；3 项真机动画与窄屏细节已在 M5 同步收口 |
 | **M5** | M4 真机收口 + 多文件 / 多 Sheet `.xlsx` 批量原子导入 + 纯 TS 纵向合并（Append）与跨表关联（Left Join）融合中心 | ✅ 已审查通过 | 收口 Commit `dcaefc6` 已通过审查 |
-| **M5.1** | 多文件导入默认自动并入联合分析 + Safari/三端 `.xlsx` 动态模块加载 Worker 主线程回退与版本缓存过期提示 | 🟡 待审查（已完成实现与校验） | 零新增依赖、`exceljs` 保持纯懒加载独立 chunk、双产物构建与全量校验通过 |
+| **M5.1** | 多文件导入默认自动并入联合分析 + Safari/三端 `.xlsx` 动态模块加载 Worker 主线程回退与版本缓存过期提示 | ✅ 已审查通过 | Commit `d3fcff7` 已通过云端架构师审查 |
+| **M6** | 极简无拖尾微指针 + Act 1 斜波浪一列一光标垂直逐格下落 + Act 2/3 ECharts 渐进生长且针尖贴合前沿 | 🟡 待审查（已完成实现与校验） | 零新增依赖、`exceljs` 保持纯懒加载独立 chunk、全量 11 个测试文件与双模式构建校验通过 |
 
 ---
 
@@ -135,6 +136,27 @@
   - 多表融合中心工作区清单上方新增「导入多文件 / 多 Sheet 时自动并入联合分析」开关（默认开启），同步更新顶部 Ribbon 导入提示；
   - 常规多选导入与连续分次导入均自动基于原始 `imported` 表调用 `planAutoFusion()`，原地更新/创建 `autoMergedWorkspaceId` 联合总表立即激活分析（零二次套娃重复累加），并同步维护删表/清空工作区时的状态清理
 - [x] **单元测试与双模式构建校验**：补齐 `tests/multi-table.test.ts`（`planAutoFusion` 三分支覆盖）与 `tests/worker-client.test.ts`（三端报错识别与模拟 Safari Worker 失败自动主线程重试），增量更新 `docs/SPEC.md` 11.5 小节与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+- [x] 云端架构师审查通过（M5.1 Commit: `d3fcff7`）
+
+---
+
+## M6 交付清单与验收记录
+
+- [x] **核心渐进切片契约与纯 TS 切片引擎（`src/core/types.ts`、`src/core/chart-progression.ts`）**：
+  - 增量补充 `PieSlice.isPlaceholder`、`TreemapNode.isPlaceholder`、`ChartAxisBounds`、`ChartFocusHint` 与 `ProgressiveChartFrame`（100% 向后兼容 M0~M5）；
+  - 实现零 DOM、零 `NaN` 的 `sliceChartDatasetForProgress()`，完整覆盖 `line` / `bar`（垂直、堆叠与水平 Top 排行）/ `scatter` / `pie` / `heatmap`（严格 `(xi + yi, yi)` 对角斜波浪序）/ `treemap`（占位守恒）/ `sankey`（先 depth `0→1` 再 `1→2`），`progress >= 1` 无占位片无锁轴直出原数据集
+- [x] **ECharts 渐进渲染与前沿像素坐标解析（`src/engines/charts.ts`）**：
+  - 扩展 `buildLineOption` / `buildBarOption` / `buildScatterOption` 支持 `axisBounds` 锁定值轴；`buildPieOption` / `buildTreemapOption` 识别 `isPlaceholder` 为全透明无边框/无标签/无 Tooltip/禁 `emphasis`；
+  - `ChartManager` 新增 `progressiveSteps` 缓存与 `renderChartProgressive()`，仅步进变化时轻快更新并安全解析 `focusHints` 为容器内像素坐标
+- [x] **极简微指针、斜波浪列步进与针尖贴合生长（`src/engines/swarm-canvas.ts`）**：
+  - 彻底移除拖尾与浮动汉字胶囊，升级为 `11.5px × 8.8px` 彩色三角微指针（`1.2px` 白描边 + 轻阴影）；
+  - 实现 Act 1 斜波浪一列一光标垂直逐格下落（桌面最多 7 列、手机 `< 768px` 最多 3 列当前可视列，相邻列错开 2 行、`~85ms/格` 受倍速控制、落格闪现 1.5px 同色细框）；
+  - 升级 Act 2/3 `DRAW_CHART`（默认 `1150ms`，桌面最多 2 并发、手机严格 1 串行）：`0%→12%` 极简虚线框切入（移除黑色尺寸微标）、`12%→92%` 低通阻尼紧贴新生图形前沿、`92%→100%` 锁定终态后原地淡出
+- [x] **单元格级空白网格与渐进图联调（`src/ui/styles.css`、`src/ui/views.ts`、`src/ui/app.ts`）**：
+  - 移除 `.cell-skeleton` 灰色占位块，`.cell-unfilled` 改为干净空白电子表格单元格、`.cell-just-filled` 改为克制 280ms 淡蓝闪入，`.chart-card.is-pending` 采用纯白微网格底纹；
+  - `filledRows` 升级为单元格级 `filledCells`，实现 `resolveColumnWavePlan()`、`resolveCellRect()`、`onCellReveal()`（行末可视列揭示时静默补齐非可视列）与 `onChartProgress()`；保障极速模式、`prefers-reduced-motion` 及手动切页签 100% 调用 `ensureAllCellsFilled()` 并直出终态图表
+- [x] **单元测试与双模式校验**：新增 `tests/chart-progression.test.ts` 覆盖全部 7 类图表与双内置预设，确认 `tests/core-boundary.test.ts` 及全量 11 个测试文件通过，增量更新 `docs/SPEC.md` 第 12 章与 `docs/PROGRESS.md`，通过 `npm run check` 与 `npm run build:singlefile`
+
 
 
 

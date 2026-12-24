@@ -130,6 +130,7 @@ export interface PieSlice {
   name: string;
   value: number;
   color?: string;
+  isPlaceholder?: boolean;
 }
 
 export interface PieChartDataset {
@@ -155,6 +156,7 @@ export interface TreemapNode {
   name: string;
   value: number;
   children?: TreemapNode[];
+  isPlaceholder?: boolean;
 }
 
 export interface TreemapChartDataset {
@@ -527,5 +529,55 @@ export type AutoFusionPlan =
   | { strategy: 'append'; itemIds: string[]; overlap: number }
   | { strategy: 'join'; leftId: string; rightId: string; candidate: JoinCandidate }
   | { strategy: 'none'; reason: string };
+
+/* ============================================================================
+ * M6 Incremental Contracts (Progressive Chart Slicing & Frontier Focus Hints)
+ * ============================================================================ */
+
+export interface ChartAxisBounds {
+  yMin?: number;
+  yMax?: number;
+  xMin?: number;
+  xMax?: number;
+}
+
+export type ChartFocusHint =
+  | {
+      kind: 'cartesian';
+      seriesIndex: number;
+      xIndex: number;
+      yValue: number;
+      horizontal?: boolean;
+    }
+  | {
+      kind: 'scatter';
+      seriesIndex: number;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'pie-arc';
+      startRatio: number;
+      endRatio: number;
+    }
+  | {
+      kind: 'heatmap';
+      xi: number;
+      yi: number;
+    }
+  | {
+      kind: 'normalized';
+      nx: number;
+      ny: number;
+    };
+
+export interface ProgressiveChartFrame {
+  dataset: ChartDataset;
+  stepIndex: number;
+  totalSteps: number;
+  axisBounds?: ChartAxisBounds;
+  focusHints: ChartFocusHint[];
+}
+
 
 

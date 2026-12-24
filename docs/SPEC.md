@@ -204,4 +204,31 @@
 - **默认自动并入联合分析（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）**：多表融合中心清单上方新增「导入多文件 / 多 Sheet 时自动并入联合分析」勾选开关（默认开启）；常规导入流程下当已导入原表（`kind === 'imported'`）达到 ≥ 2 张（支持单次多选及分次连续导入）时自动执行 `planAutoFusion()` 并原地更新/创建 `autoMergedWorkspaceId` 对应的联合总表立即激活分析，严禁对既有派生合并表二次套娃累加；删除原表或清空工作区时同步重算或清理 `autoMergedWorkspaceId`。
 - **`.xlsx` 动态模块加载回退与版本缓存过期防卫（`src/worker/client.ts`、`src/main.ts`、`src/ui/app.ts`）**：`ComputeClient` 导出 `isModuleLoadError()` 并在 Worker 返回动态导入模块失败（含 Safari `Importing a module script failed.`、`Failed to fetch dynamically imported module`、`error loading dynamically imported module` 或 `batchResult.failedFiles` 命中）时自动禁用 Worker 并于主线程自动重试一次；入口 `src/main.ts` 监听 `vite:preloadError` 配合 `sessionStorage`（60s 内至多刷新 1 次）防御发版旧缓存；若主线程重试后仍命中模块加载错误则在提示条清晰提示缓存过期并提供「立即刷新页面」快捷按钮。
 
+---
+
+## 12. M6 增量细化契约（v1.6 追加）
+
+### 12.1 核心渐进切片契约与纯 TS 切片引擎（`src/core/types.ts` & `src/core/chart-progression.ts`）
+- 在 100% 向后兼容 M0~M5 契约的前提下增量补充：
+  - `PieSlice` 与 `TreemapNode` 增加可选 `isPlaceholder?: boolean` 占位片标记；
+  - 新增 `ChartAxisBounds`、`ChartFocusHint`（覆盖 `cartesian` / `scatter` / `pie-arc` / `heatmap` / `normalized`）与 `ProgressiveChartFrame`。
+- `sliceChartDatasetForProgress(dataset, progress)`（纯 TS 无 DOM，零 `NaN`）在 `progress >= 1` 时返回原 `dataset`（无占位片、无 `axisBounds`、`focusHints = []`）；在 `progress ∈ [0, 1)` 时按 7 类图表离散步进（最多 14 步）生成防轴跳动切片与前沿聚焦提示：
+  - `line`：保留全量 `categories` 并锁定全量 `yMin/yMax`，前 `k` 点展开并输出每条折线前沿 `cartesian` 提示；
+  - `bar`：锁定值轴 `yMin/yMax`（水平条锁定 `xMin/xMax`），垂直/堆叠自左向右、水平 Top 排行按排名自上而下展开并输出前沿 `cartesian` 提示；
+  - `scatter`：锁定留 8% 边距的全量 `xMin/xMax/yMin/yMax`，按 `x` 升序逐点追加并输出 `scatter` 提示；
+  - `pie`：顺时针保留前 `k` 真实扇区并追加透明 `isPlaceholder: true` 守恒占位片，输出 `pie-arc` 提示；
+  - `heatmap`：严格按对角斜波浪序 `(xi + yi, yi)` 逐批点亮并保持 `min/max` 色阶锁定，输出 `heatmap` 提示；
+  - `treemap`：逐块展开叶节点并追加 `isPlaceholder: true` 稳住已落定瓦片位置，输出 `normalized` 提示；
+  - `sankey`：先展开 depth `0 → 1` 边再展开 depth `1 → 2` 边，输出自左向右推进的 `normalized` 提示。
+
+### 12.2 渐进图表渲染与前沿像素解析（`src/engines/charts.ts`）
+- `buildLineOption` / `buildBarOption` / `buildScatterOption` 支持可选 `axisBounds` 锁定值轴；`buildPieOption` 与 `buildTreemapOption` 将 `isPlaceholder: true` 设为透明无边框、无标签、无 Tooltip、禁用 `emphasis`。
+- `ChartManager` 新增 `progressiveSteps` 步进缓存与 `renderChartProgressive(container, spec, progress)`：仅在 `stepIndex` 变化或首次初始化时调用轻快 `setOption`（`animationDuration: 150, animationDurationUpdate: 160, animationEasingUpdate: 'cubicOut'`），并将 `focusHints` 转为容器相对像素坐标（`cartesian` / `scatter` / `heatmap` 优先 `convertToPixel` 失败安全回退比例坐标；`pie-arc` 按圆心与中值半径三角函数解析；`normalized` 直接映射绘图区比例）。
+
+### 12.3 极简微指针、斜波浪列步进与针尖贴合生长（`src/engines/swarm-canvas.ts` & `src/ui/`）
+- **极简无拖尾微指针**：移除运动拖尾与浮动汉字角色胶囊，统一绘制 **11.5px × 8.8px** 锐利彩色三角微指针（`1.2px` 纯白描边 + 轻阴影）。
+- **Act 1 斜波浪一列一光标垂直逐格下落**：桌面端最多 7 列、手机端 `< 768px` 最多 3 列当前横向可视列，相邻列错开 2 行沿列中心垂直逐格下行（约 `85ms/格`，受 `speed` 倍速控制），落格闪现 1.5px 同色细框（~180ms 淡出）并按单元格级揭示干净空白网格（移除灰色骨架条，280ms 柔和淡蓝闪入）；行末可视列揭示时静默补齐非可视列，防止横向滚动出现空白。
+- **Act 2/3 针尖贴合渐进成图**：`DRAW_CHART` 默认 `1150ms`（桌面最多 2 图并发、手机严格 1 图串行）；`0%→12%` 极简虚线引导框切入（移除黑色像素尺寸徽标）、`12%→92%` 低通阻尼紧贴新生图形前沿生长、`92%→100%` 锁定终态后原地淡出；极速模式、`prefers-reduced-motion` 及手动切页签确定性调用 `ensureAllCellsFilled()` 并直出终态图表。
+
+
 

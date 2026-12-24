@@ -1,4 +1,4 @@
-import type { DashboardAct, SwarmEvent } from '../core/types';
+import type { DashboardAct, FillCellEvent, SwarmEvent } from '../core/types';
 
 export type SwarmSpeed = 0.5 | 1 | 1.5 | 2;
 
@@ -13,10 +13,26 @@ export interface SwarmStatus {
   activeLabel: string;
 }
 
+export interface ColumnWavePlan {
+  columnKeys: string[];
+  rowIndices: number[];
+}
+
 export interface SwarmCanvasOptions {
   host: HTMLElement;
   resolveTargetRect: (event: SwarmEvent) => DOMRect | null;
   resolveSecondaryRect?: (event: SwarmEvent) => DOMRect | null;
+  resolveColumnWavePlan?: () => ColumnWavePlan | null;
+  resolveCellRect?: (rowIndex: number, columnKey: string) => DOMRect | null;
+  onCellReveal?: (rowIndex: number, columnKey: string) => void;
+  /**
+   * Called during DRAW_CHART progressive growth (`progress ∈ [0, 1]`).
+   * Returns frontier points in `host` (overlay canvas) pixel coordinates.
+   */
+  onChartProgress?: (
+    chartId: string,
+    progress: number,
+  ) => Array<{ x: number; y: number }> | null;
   onEventApply: (event: SwarmEvent) => void;
   onActChange?: (act: DashboardAct) => void;
   onStatusChange?: (status: SwarmStatus) => void;
@@ -48,8 +64,6 @@ interface SwarmCursor {
   y: number;
   opacity: number;
   holdRemainingMs: number;
-  trail: Point[];
-  activeLabel: string | null;
   taskId: string | null;
 }
 
@@ -58,7 +72,6 @@ interface ActiveTask {
   cursorId: number;
   slotIndex: number;
   color: string;
-  roleLabel: string;
   elapsed: number;
   duration: number;
   applied: boolean;
@@ -68,6 +81,38 @@ interface ActiveTask {
   bezierP2: Point;
   targetRect: LocalRect;
   secondaryRect: LocalRect | null;
+  chartTargetPt: Point | null;
+  chartCompletedProgress: boolean;
+}
+
+interface CellFlash {
+  rect: LocalRect;
+  color: string;
+  elapsed: number;
+  duration: number;
+}
+
+interface ColumnWaveWorker {
+  colIdx: number;
+  colKey: string;
+  color: string;
+  x: number;
+  y: number;
+  fromY: number;
+  toY: number;
+  opacity: number;
+  lastRevealedRowPos: number;
+}
+
+interface ColumnWaveState {
+  columnKeys: string[];
+  rowIndices: number[];
+  rowIndexSet: Set<number>;
+  workers: ColumnWaveWorker[];
+  revealedCountsByRow: Map<number, number>;
+  pendingEvents: FillCellEvent[];
+  elapsedMs: number;
+  maxWaveStep: number;
 }
 
 const WORKER_ROSTER: readonly WorkerProfile[] = [
@@ -81,18 +126,36 @@ const WORKER_ROSTER: readonly WorkerProfile[] = [
   { role: '图表画师 B', defaultColor: '#06b6d4' },
 ];
 
-const MAX_TRAIL_POINTS = 7;
+const WAVE_COLUMN_COLORS: readonly string[] = [
+  '#2563eb',
+  '#0ea5e9',
+  '#10b981',
+  '#8b5cf6',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+];
+
 const MAX_FRAME_DT_MS = 50;
 const STAGGER_INTERVAL_MS = 105;
-const CURSOR_HOLD_BEFORE_FADE_MS = 120;
-const CURSOR_FADE_OUT_MS = 220;
-const CURSOR_FADE_IN_MS = 110;
+const CURSOR_HOLD_BEFORE_FADE_MS = 100;
+const CURSOR_FADE_OUT_MS = 200;
+const CURSOR_FADE_IN_MS = 95;
+const WAVE_STEP_MS = 85;
+const WAVE_COL_STAGGER_ROWS = 2;
+const WAVE_CELL_FLASH_MS = 180;
+const DRAW_CHART_DEFAULT_MS = 1150;
 
 function easeInOutCubic(t: number): number {
   const clamped = Math.min(Math.max(t, 0), 1);
   return clamped < 0.5
     ? 4 * clamped * clamped * clamped
     : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+}
+
+function easeOutCubic(t: number): number {
+  const clamped = Math.min(Math.max(t, 0), 1);
+  return 1 - Math.pow(1 - clamped, 3);
 }
 
 function cubicBezier(
@@ -121,7 +184,7 @@ function makeBezierControls(
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const dist = Math.hypot(dx, dy);
-  const spread = Math.min(dist * 0.24, 96);
+  const spread = Math.min(dist * 0.22, 84);
   const angle = Math.atan2(dy, dx) + Math.PI / 2;
   return {
     p1: {
@@ -176,6 +239,48 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+/**
+ * Draw a compact, razor-sharp 11.5px × 8.8px trail-free triangular micro-pointer
+ * with a crisp 1.2px pure white stroke and subtle elevation shadow.
+ */
+function drawMicroPointer(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  color: string,
+  opacity: number,
+): void {
+  if (opacity <= 0.01) {
+    return;
+  }
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.translate(x, y);
+
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 11.5);
+  ctx.lineTo(3.1, 8.6);
+  ctx.lineTo(8.8, 8.6);
+  ctx.closePath();
+
+  ctx.fillStyle = color;
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
+  ctx.shadowBlur = 3.5;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 export class SwarmCanvasEngine {
   private readonly host: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
@@ -184,6 +289,8 @@ export class SwarmCanvasEngine {
 
   private cursors: SwarmCursor[] = [];
   private activeTasks: ActiveTask[] = [];
+  private columnWave: ColumnWaveState | null = null;
+  private cellFlashes: CellFlash[] = [];
   private events: SwarmEvent[] = [];
   private appliedIds = new Set<string>();
   private eventCursor = 0;
@@ -251,6 +358,8 @@ export class SwarmCanvasEngine {
     this.appliedIds.clear();
     this.eventCursor = 0;
     this.activeTasks = [];
+    this.columnWave = null;
+    this.cellFlashes = [];
     this.playState = 'idle';
     this.currentAct = this.events[0]?.act ?? 1;
     this.activeLabel = `已载入 ${this.events.length} 项协同任务`;
@@ -277,7 +386,7 @@ export class SwarmCanvasEngine {
     }
     this.playState = 'playing';
     this.pausedByVisibility = false;
-    if (this.activeTasks.length === 0) {
+    if (this.activeTasks.length === 0 && !this.columnWave) {
       this.scheduleAvailableTasks();
     }
     this.startLoop();
@@ -312,6 +421,8 @@ export class SwarmCanvasEngine {
     this.appliedIds.clear();
     this.eventCursor = 0;
     this.activeTasks = [];
+    this.columnWave = null;
+    this.cellFlashes = [];
     this.currentAct = 1;
     this.options.onActChange?.(1);
     this.resetCursorsHidden();
@@ -341,6 +452,8 @@ export class SwarmCanvasEngine {
     this.currentAct = act;
     this.options.onActChange?.(act);
     this.activeTasks = [];
+    this.columnWave = null;
+    this.cellFlashes = [];
     this.resetCursorsHidden();
     this.clearCanvas();
 
@@ -389,6 +502,8 @@ export class SwarmCanvasEngine {
     }
     this.stopLoop();
     this.activeTasks = [];
+    this.columnWave = null;
+    this.cellFlashes = [];
     for (const evt of this.events) {
       if (!this.appliedIds.has(evt.id)) {
         this.appliedIds.add(evt.id);
@@ -407,6 +522,8 @@ export class SwarmCanvasEngine {
     this.clearFinishTimer();
     this.destroyed = true;
     this.stopLoop();
+    this.columnWave = null;
+    this.cellFlashes = [];
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.removeEventListener('resize', this.onWindowResizeBound);
     if (this.resizeObserver) {
@@ -445,8 +562,6 @@ export class SwarmCanvasEngine {
       y: 40,
       opacity: 0,
       holdRemainingMs: 0,
-      trail: [],
-      activeLabel: null,
       taskId: null,
     }));
   }
@@ -457,8 +572,6 @@ export class SwarmCanvasEngine {
       c.color = WORKER_ROSTER[i].defaultColor;
       c.opacity = 0;
       c.holdRemainingMs = 0;
-      c.trail = [];
-      c.activeLabel = null;
       c.taskId = null;
     }
   }
@@ -510,7 +623,7 @@ export class SwarmCanvasEngine {
 
   private pickWorkerSlotForEvent(
     evt: SwarmEvent,
-  ): { cursorId: number; roleLabel: string; color: string; slotIndex: number } {
+  ): { cursorId: number; color: string; slotIndex: number } {
     const busyIds = new Set(this.activeTasks.map((t) => t.cursorId));
     const pickFirstFree = (candidates: number[]): number => {
       for (const id of candidates) {
@@ -526,7 +639,6 @@ export class SwarmCanvasEngine {
         const id = pickFirstFree([0, 1, 2]);
         return {
           cursorId: id,
-          roleLabel: WORKER_ROSTER[id].role,
           color: evt.cursorColor ?? WORKER_ROSTER[id].defaultColor,
           slotIndex: id,
         };
@@ -535,7 +647,6 @@ export class SwarmCanvasEngine {
         const id = pickFirstFree([3, 1]);
         return {
           cursorId: id,
-          roleLabel: id === 3 ? '清洗校准' : '清洗复核',
           color: evt.cursorColor ?? '#10b981',
           slotIndex: id === 3 ? 0 : 1,
         };
@@ -543,14 +654,12 @@ export class SwarmCanvasEngine {
       case 'CALC_METRIC':
         return {
           cursorId: 4,
-          roleLabel: '公式引擎',
           color: evt.cursorColor ?? '#2563eb',
           slotIndex: 0,
         };
       case 'FLAG_ANOMALY':
         return {
           cursorId: 5,
-          roleLabel: '异动哨兵',
           color: evt.cursorColor ?? '#f97316',
           slotIndex: 0,
         };
@@ -558,7 +667,6 @@ export class SwarmCanvasEngine {
         const id = pickFirstFree([6, 7]);
         return {
           cursorId: id,
-          roleLabel: WORKER_ROSTER[id].role,
           color: evt.cursorColor ?? WORKER_ROSTER[id].defaultColor,
           slotIndex: id === 6 ? 0 : 1,
         };
@@ -567,6 +675,9 @@ export class SwarmCanvasEngine {
   }
 
   private defaultDurationForEvent(evt: SwarmEvent): number {
+    if (evt.type === 'DRAW_CHART') {
+      return Math.max(evt.durationMs ?? DRAW_CHART_DEFAULT_MS, DRAW_CHART_DEFAULT_MS);
+    }
     if (evt.durationMs !== undefined) {
       return evt.durationMs;
     }
@@ -578,12 +689,204 @@ export class SwarmCanvasEngine {
       case 'CALC_METRIC':
       case 'FLAG_ANOMALY':
         return 760;
-      case 'DRAW_CHART':
-        return 920;
+    }
+  }
+
+  private tryStartColumnWave(headAct: DashboardAct): boolean {
+    if (!this.options.resolveColumnWavePlan) {
+      return false;
+    }
+
+    const batch: FillCellEvent[] = [];
+    let scan = this.eventCursor;
+    while (scan < this.events.length) {
+      const evt = this.events[scan];
+      if (this.appliedIds.has(evt.id)) {
+        scan++;
+        continue;
+      }
+      if ((evt.act ?? 1) !== headAct || evt.type !== 'FILL_CELL') {
+        break;
+      }
+      if (evt.revealAllRemaining) {
+        break;
+      }
+      batch.push(evt);
+      scan++;
+    }
+
+    if (batch.length === 0) {
+      return false;
+    }
+
+    const plan = this.options.resolveColumnWavePlan();
+    if (!plan || plan.columnKeys.length === 0 || plan.rowIndices.length === 0) {
+      return false;
+    }
+
+    const maxCols = this.width < 768 ? 3 : 7;
+    const columnKeys = plan.columnKeys.slice(0, maxCols);
+    const rowIndices = [...plan.rowIndices];
+    const rowIndexSet = new Set(rowIndices);
+
+    const workers: ColumnWaveWorker[] = columnKeys.map((colKey, colIdx) => ({
+      colIdx,
+      colKey,
+      color: WAVE_COLUMN_COLORS[colIdx % WAVE_COLUMN_COLORS.length],
+      x: 40 + colIdx * 80,
+      y: 40,
+      fromY: 40,
+      toY: 40,
+      opacity: 0,
+      lastRevealedRowPos: -1,
+    }));
+
+    const maxWaveStep =
+      rowIndices.length - 1 + (columnKeys.length - 1) * WAVE_COL_STAGGER_ROWS;
+
+    this.columnWave = {
+      columnKeys,
+      rowIndices,
+      rowIndexSet,
+      workers,
+      revealedCountsByRow: new Map<number, number>(),
+      pendingEvents: batch,
+      elapsedMs: 0,
+      maxWaveStep,
+    };
+
+    this.eventCursor = scan;
+    this.activeLabel =
+      batch[0]?.label ?? `多列协同写入 · ${columnKeys.length} 列波浪录入中`;
+    this.emitStatus();
+    return true;
+  }
+
+  private updateColumnWave(dt: number): void {
+    const wave = this.columnWave;
+    if (!wave) {
+      return;
+    }
+
+    wave.elapsedMs += dt;
+    const rawStep = wave.elapsedMs / WAVE_STEP_MS;
+    const totalRows = wave.rowIndices.length;
+    const totalCols = wave.columnKeys.length;
+    let anyVisible = false;
+
+    for (const worker of wave.workers) {
+      const localFloat = rawStep - worker.colIdx * WAVE_COL_STAGGER_ROWS;
+      if (localFloat < 0) {
+        worker.opacity = 0;
+        continue;
+      }
+
+      const targetRowPos = Math.min(totalRows - 1, Math.floor(localFloat));
+      if (targetRowPos > worker.lastRevealedRowPos) {
+        for (let pos = worker.lastRevealedRowPos + 1; pos <= targetRowPos; pos++) {
+          const rowIdx = wave.rowIndices[pos];
+          const rect = this.toLocalRect(
+            this.options.resolveCellRect?.(rowIdx, worker.colKey) ?? null,
+          );
+          if (rect) {
+            const centerX = rect.x + rect.width * 0.5;
+            const centerY = rect.y + rect.height * 0.5;
+            if (pos === 0) {
+              worker.x = centerX;
+              worker.fromY = Math.max(rect.y - 6, 4);
+              worker.y = worker.fromY;
+              worker.toY = centerY;
+            } else {
+              worker.x = centerX;
+              worker.fromY = worker.y;
+              worker.toY = centerY;
+            }
+            this.cellFlashes.push({
+              rect,
+              color: worker.color,
+              elapsed: 0,
+              duration: WAVE_CELL_FLASH_MS,
+            });
+          }
+          this.options.onCellReveal?.(rowIdx, worker.colKey);
+          wave.revealedCountsByRow.set(
+            rowIdx,
+            (wave.revealedCountsByRow.get(rowIdx) ?? 0) + 1,
+          );
+        }
+        worker.lastRevealedRowPos = targetRowPos;
+      }
+
+      if (localFloat < totalRows) {
+        const activePos = Math.min(totalRows - 1, Math.floor(localFloat));
+        const activeRowIdx = wave.rowIndices[activePos];
+        const liveRect = this.toLocalRect(
+          this.options.resolveCellRect?.(activeRowIdx, worker.colKey) ?? null,
+        );
+        if (liveRect) {
+          worker.x = liveRect.x + liveRect.width * 0.5;
+          worker.toY = liveRect.y + liveRect.height * 0.5;
+        }
+        const frac = localFloat - Math.floor(localFloat);
+        const eased = easeOutCubic(Math.min(frac * 1.45, 1));
+        worker.y = worker.fromY + (worker.toY - worker.fromY) * eased;
+        worker.opacity = Math.min(1, worker.opacity + dt / 75);
+        anyVisible = true;
+      } else {
+        worker.y = worker.toY;
+        worker.opacity = Math.max(0, worker.opacity - dt / 150);
+        if (worker.opacity > 0.01) {
+          anyVisible = true;
+        }
+      }
+    }
+
+    // Check which FILL_CELL events have all of their target rows revealed across all wave columns
+    for (const evt of wave.pendingEvents) {
+      if (this.appliedIds.has(evt.id)) {
+        continue;
+      }
+      const targetRows =
+        evt.rowIndices && evt.rowIndices.length > 0
+          ? evt.rowIndices
+          : [evt.rowIndex];
+      const allCovered = targetRows.every(
+        (rIdx) =>
+          !wave.rowIndexSet.has(rIdx) ||
+          (wave.revealedCountsByRow.get(rIdx) ?? 0) >= totalCols,
+      );
+      if (allCovered) {
+        this.appliedIds.add(evt.id);
+        this.activeLabel = evt.label ?? this.describeEvent(evt);
+        this.options.onEventApply(evt);
+        this.emitStatus();
+      }
+    }
+
+    const allRowsRevealed = wave.workers.every(
+      (w) => w.lastRevealedRowPos >= totalRows - 1,
+    );
+    if (allRowsRevealed && (!anyVisible || rawStep >= wave.maxWaveStep + 2.2)) {
+      for (const evt of wave.pendingEvents) {
+        if (!this.appliedIds.has(evt.id)) {
+          this.appliedIds.add(evt.id);
+          this.activeLabel = evt.label ?? this.describeEvent(evt);
+          this.options.onEventApply(evt);
+        }
+      }
+      this.columnWave = null;
+      this.emitStatus();
+      if (this.playState === 'playing') {
+        this.scheduleAvailableTasks();
+      }
     }
   }
 
   private scheduleAvailableTasks(): void {
+    if (this.columnWave) {
+      return;
+    }
+
     while (
       this.eventCursor < this.events.length &&
       this.appliedIds.has(this.events[this.eventCursor].id)
@@ -621,6 +924,18 @@ export class SwarmCanvasEngine {
     }
 
     this.syncSize();
+
+    // Act 1 diagonal column-wave takeover for normal FILL_CELL phase
+    if (
+      headType === 'FILL_CELL' &&
+      !headEvt.revealAllRemaining &&
+      this.activeTasks.length === 0
+    ) {
+      if (this.tryStartColumnWave(headAct)) {
+        return;
+      }
+    }
+
     const limit = this.getConcurrencyLimit(headType);
 
     while (
@@ -667,7 +982,6 @@ export class SwarmCanvasEngine {
         cursorId: worker.cursorId,
         slotIndex: worker.slotIndex,
         color: worker.color,
-        roleLabel: worker.roleLabel,
         elapsed: initialDelay,
         duration: this.defaultDurationForEvent(cand),
         applied: false,
@@ -677,6 +991,8 @@ export class SwarmCanvasEngine {
         bezierP2: { x: cursor.x, y: cursor.y },
         targetRect: { x: 0, y: 0, width: 0, height: 0 },
         secondaryRect: null,
+        chartTargetPt: null,
+        chartCompletedProgress: false,
       };
 
       if (initialDelay === 0) {
@@ -707,8 +1023,8 @@ export class SwarmCanvasEngine {
     }
     if (event.type === 'DRAW_CHART') {
       return {
-        x: targetRect.x + 8,
-        y: targetRect.y + 8,
+        x: targetRect.x + Math.min(28, targetRect.width * 0.2),
+        y: targetRect.y + Math.min(44, targetRect.height * 0.28),
       };
     }
     if (event.type === 'FILL_CELL') {
@@ -743,17 +1059,15 @@ export class SwarmCanvasEngine {
     const cursor = this.cursors[task.cursorId];
     const dest = this.getActionEntryPoint(evt, targetRect, secondaryRect);
 
-    // If cursor was hidden, spawn gracefully nearby instead of flying from stale random corner
+    // If cursor was hidden, spawn gracefully nearby instead of flying from stale corner
     if (cursor.opacity <= 0.05) {
-      const offsetX = task.slotIndex % 2 === 0 ? -74 : 74;
-      const offsetY = evt.type === 'DRAW_CHART' ? -44 : -52;
-      cursor.x = Math.min(Math.max(dest.x + offsetX, 18), Math.max(this.width - 18, 18));
-      cursor.y = Math.min(Math.max(dest.y + offsetY, 18), Math.max(this.height - 18, 18));
-      cursor.trail = [{ x: cursor.x, y: cursor.y }];
+      const offsetX = task.slotIndex % 2 === 0 ? -56 : 56;
+      const offsetY = evt.type === 'DRAW_CHART' ? -32 : -40;
+      cursor.x = Math.min(Math.max(dest.x + offsetX, 14), Math.max(this.width - 14, 14));
+      cursor.y = Math.min(Math.max(dest.y + offsetY, 14), Math.max(this.height - 14, 14));
     }
 
     cursor.color = task.color;
-    cursor.activeLabel = task.roleLabel;
     cursor.taskId = evt.id;
     cursor.holdRemainingMs = 0;
 
@@ -778,7 +1092,7 @@ export class SwarmCanvasEngine {
       case 'CALC_METRIC':
         return `汇总指标 ${evt.label}`;
       case 'DRAW_CHART':
-        return `渲染图表 ${evt.title}`;
+        return `绘制图表 ${evt.title}`;
       case 'FLAG_ANOMALY':
         return `标记异动 (${evt.rowIndex + 1}, ${evt.columnKey})`;
     }
@@ -787,13 +1101,13 @@ export class SwarmCanvasEngine {
   private completePlayback(): void {
     this.clearFinishTimer();
     this.activeTasks = [];
+    this.columnWave = null;
     this.playState = 'completed';
     this.activeLabel = `施工完成 · 协同代理已完成全部 ${this.events.length} 项任务`;
     for (const c of this.cursors) {
       c.taskId = null;
-      c.activeLabel = null;
       if (c.opacity > 0) {
-        c.holdRemainingMs = 80;
+        c.holdRemainingMs = 60;
       }
     }
     this.emitStatus();
@@ -802,6 +1116,7 @@ export class SwarmCanvasEngine {
       this.finishTimer = null;
       if (this.playState === 'completed' && !this.destroyed) {
         this.resetCursorsHidden();
+        this.cellFlashes = [];
         this.stopLoop();
         this.clearCanvas();
       }
@@ -869,7 +1184,7 @@ export class SwarmCanvasEngine {
       case 'CALC_METRIC':
         return hasSecondary ? 0.8 : 0.62;
       case 'DRAW_CHART':
-        return 0.85;
+        return 0.92;
     }
   }
 
@@ -879,32 +1194,53 @@ export class SwarmCanvasEngine {
     const rect = task.targetRect;
     const sec = task.secondaryRect;
 
-    cursor.opacity = Math.min(1, cursor.opacity + dt / CURSOR_FADE_IN_MS);
-
     if (evt.type === 'DRAW_CHART') {
-      const boxX = rect.x + 8;
-      const boxY = rect.y + 8;
-      const boxW = Math.max(rect.width - 16, 40);
-      const boxH = Math.max(rect.height - 16, 40);
-      const topLeft: Point = { x: boxX, y: boxY };
+      const entryPt = this.getActionEntryPoint(evt, rect, sec);
 
-      if (t < 0.22) {
-        const p = easeInOutCubic(t / 0.22);
-        const pos = cubicBezier(task.startPt, task.bezierP1, task.bezierP2, topLeft, p);
+      if (t < 0.12) {
+        cursor.opacity = Math.min(1, cursor.opacity + dt / CURSOR_FADE_IN_MS);
+        const p = easeInOutCubic(t / 0.12);
+        const pos = cubicBezier(task.startPt, task.bezierP1, task.bezierP2, entryPt, p);
         cursor.x = pos.x;
         cursor.y = pos.y;
-      } else if (t < 0.28) {
-        cursor.x = topLeft.x;
-        cursor.y = topLeft.y;
-      } else if (t < 0.84) {
-        const dragT = easeInOutCubic((t - 0.28) / 0.56);
-        cursor.x = boxX + boxW * dragT;
-        cursor.y = boxY + boxH * dragT;
+      } else if (t < 0.92) {
+        cursor.opacity = Math.min(1, cursor.opacity + dt / CURSOR_FADE_IN_MS);
+        const growth = Math.min(0.999, Math.max(0, (t - 0.12) / 0.8));
+        const frontierPts = this.options.onChartProgress?.(evt.chartId, growth);
+        if (frontierPts && frontierPts.length > 0) {
+          const primary = frontierPts[0];
+          if (Number.isFinite(primary.x) && Number.isFinite(primary.y)) {
+            task.chartTargetPt = {
+              x: Math.min(Math.max(primary.x, 6), Math.max(this.width - 6, 6)),
+              y: Math.min(Math.max(primary.y, 6), Math.max(this.height - 6, 6)),
+            };
+          }
+        } else if (!this.options.onChartProgress) {
+          task.chartTargetPt = {
+            x: rect.x + 16 + Math.max(rect.width - 32, 24) * growth,
+            y: rect.y + rect.height * 0.52,
+          };
+        }
+
+        if (task.chartTargetPt) {
+          const followAlpha = 1 - Math.exp(-Math.max(dt, 1) / 42);
+          cursor.x += (task.chartTargetPt.x - cursor.x) * followAlpha;
+          cursor.y += (task.chartTargetPt.y - cursor.y) * followAlpha;
+        }
       } else {
-        cursor.x = boxX + boxW;
-        cursor.y = boxY + boxH;
+        if (!task.chartCompletedProgress) {
+          task.chartCompletedProgress = true;
+          this.options.onChartProgress?.(evt.chartId, 1);
+        }
+        const fadeT = (t - 0.92) / 0.08;
+        cursor.opacity = Math.max(0, 1 - fadeT);
       }
-    } else if (evt.type === 'CALC_METRIC' && sec) {
+      return;
+    }
+
+    cursor.opacity = Math.min(1, cursor.opacity + dt / CURSOR_FADE_IN_MS);
+
+    if (evt.type === 'CALC_METRIC' && sec) {
       const colTop: Point = {
         x: sec.x + sec.width * 0.5,
         y: sec.y + Math.min(10, sec.height * 0.25),
@@ -950,14 +1286,24 @@ export class SwarmCanvasEngine {
         cursor.y = dest.y;
       }
     }
-
-    cursor.trail.push({ x: cursor.x, y: cursor.y });
-    if (cursor.trail.length > MAX_TRAIL_POINTS) {
-      cursor.trail.shift();
-    }
   }
 
   private update(dt: number): void {
+    // 1. Advance fading cell flash overlays
+    for (let i = this.cellFlashes.length - 1; i >= 0; i--) {
+      const flash = this.cellFlashes[i];
+      flash.elapsed += dt;
+      if (flash.elapsed >= flash.duration) {
+        this.cellFlashes.splice(i, 1);
+      }
+    }
+
+    // 2. Advance Act 1 diagonal column-wave if active
+    if (this.columnWave) {
+      this.updateColumnWave(dt);
+    }
+
+    // 3. Advance active tasks
     const completedIndices: number[] = [];
 
     for (let i = 0; i < this.activeTasks.length; i++) {
@@ -998,17 +1344,16 @@ export class SwarmCanvasEngine {
       const cursor = this.cursors[finished.cursorId];
       if (cursor && cursor.taskId === finished.event.id) {
         cursor.taskId = null;
-        cursor.activeLabel = null;
-        cursor.holdRemainingMs = CURSOR_HOLD_BEFORE_FADE_MS;
+        cursor.holdRemainingMs =
+          finished.event.type === 'DRAW_CHART' ? 0 : CURSOR_HOLD_BEFORE_FADE_MS;
       }
     }
 
     // Advance scheduler if playing
-    if (this.playState === 'playing' && completedIndices.length > 0) {
-      this.scheduleAvailableTasks();
-    } else if (
+    if (
       this.playState === 'playing' &&
-      this.activeTasks.length === 0
+      !this.columnWave &&
+      (completedIndices.length > 0 || this.activeTasks.length === 0)
     ) {
       this.scheduleAvailableTasks();
     }
@@ -1024,13 +1369,6 @@ export class SwarmCanvasEngine {
       }
       if (c.opacity > 0) {
         c.opacity = Math.max(0, c.opacity - dt / CURSOR_FADE_OUT_MS);
-        if (c.trail.length > 0) {
-          c.trail.shift();
-        }
-        if (c.opacity === 0) {
-          c.trail = [];
-          c.activeLabel = null;
-        }
       }
     }
   }
@@ -1047,10 +1385,10 @@ export class SwarmCanvasEngine {
       const localAlpha = t < 0.56 ? (t - 0.44) / 0.12 : 1 - (t - 0.65) / 0.35;
       const alpha = Math.max(0, Math.min(1, localAlpha));
       ctx.save();
-      ctx.fillStyle = hexToRgba(task.color, 0.11 * alpha);
+      ctx.fillStyle = hexToRgba(task.color, 0.09 * alpha);
       ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-      ctx.strokeStyle = hexToRgba(task.color, 0.92 * alpha);
-      ctx.lineWidth = 1.75;
+      ctx.strokeStyle = hexToRgba(task.color, 0.88 * alpha);
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
       ctx.restore();
       return;
@@ -1063,17 +1401,16 @@ export class SwarmCanvasEngine {
       const alpha =
         t < 0.56 ? (t - 0.42) / 0.14 : Math.max(0, 1 - (t - 0.68) / 0.32);
       ctx.save();
-      ctx.fillStyle = hexToRgba('#10b981', 0.13 * alpha);
+      ctx.fillStyle = hexToRgba('#10b981', 0.12 * alpha);
       ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-      ctx.strokeStyle = hexToRgba('#10b981', 0.95 * alpha);
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = hexToRgba('#10b981', 0.92 * alpha);
+      ctx.lineWidth = 1.75;
       ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
-      // Precision horizontal scan beam
       if (t >= 0.46 && t <= 0.78) {
         const scanProgress = (t - 0.46) / 0.32;
         const scanX = rect.x + rect.width * scanProgress;
         ctx.strokeStyle = hexToRgba('#047857', 0.85 * alpha);
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.75;
         ctx.beginPath();
         ctx.moveTo(scanX, rect.y + 2);
         ctx.lineTo(scanX, rect.y + rect.height - 2);
@@ -1090,10 +1427,10 @@ export class SwarmCanvasEngine {
       const alpha =
         t < 0.56 ? (t - 0.42) / 0.14 : Math.max(0, 1 - (t - 0.72) / 0.28);
       ctx.save();
-      ctx.fillStyle = hexToRgba('#f97316', 0.14 * alpha);
+      ctx.fillStyle = hexToRgba('#f97316', 0.13 * alpha);
       ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-      ctx.strokeStyle = hexToRgba('#f97316', 0.95 * alpha);
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = hexToRgba('#f97316', 0.94 * alpha);
+      ctx.lineWidth = 1.8;
       ctx.setLineDash([5, 3]);
       ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1);
       ctx.setLineDash([]);
@@ -1111,15 +1448,15 @@ export class SwarmCanvasEngine {
         const selH = Math.max(18, sec.height * dragT);
 
         ctx.save();
-        ctx.fillStyle = hexToRgba('#2563eb', 0.12 * selAlpha);
+        ctx.fillStyle = hexToRgba('#2563eb', 0.11 * selAlpha);
         ctx.fillRect(sec.x, sec.y, sec.width, selH);
-        ctx.strokeStyle = hexToRgba('#2563eb', 0.92 * selAlpha);
-        ctx.lineWidth = 1.75;
+        ctx.strokeStyle = hexToRgba('#2563eb', 0.9 * selAlpha);
+        ctx.lineWidth = 1.6;
         ctx.strokeRect(sec.x + 0.5, sec.y + 0.5, sec.width - 1, selH - 1);
 
         // Excel-style fill handle at bottom-right of range selection
         ctx.fillStyle = hexToRgba('#2563eb', selAlpha);
-        ctx.fillRect(sec.x + sec.width - 4, sec.y + selH - 4, 6, 6);
+        ctx.fillRect(sec.x + sec.width - 3.5, sec.y + selH - 3.5, 5.5, 5.5);
         ctx.restore();
       }
 
@@ -1130,11 +1467,11 @@ export class SwarmCanvasEngine {
             ? (t - kpiStart) / 0.12
             : Math.max(0, 1 - (t - (kpiStart + 0.14)) / 0.18);
         ctx.save();
-        ctx.fillStyle = hexToRgba('#2563eb', 0.08 * kpiAlpha);
+        ctx.fillStyle = hexToRgba('#2563eb', 0.07 * kpiAlpha);
         drawRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 10);
         ctx.fill();
-        ctx.strokeStyle = hexToRgba('#2563eb', 0.9 * kpiAlpha);
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = hexToRgba('#2563eb', 0.86 * kpiAlpha);
+        ctx.lineWidth = 1.75;
         drawRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 10);
         ctx.stroke();
         ctx.restore();
@@ -1143,71 +1480,32 @@ export class SwarmCanvasEngine {
     }
 
     if (evt.type === 'DRAW_CHART') {
-      if (t < 0.2) {
+      // Minimalist dashed guide outline only during entry (0% -> 24%), zero dimension badge
+      if (t >= 0.24) {
         return;
       }
-      const boxX = rect.x + 8;
-      const boxY = rect.y + 8;
-      const boxW = Math.max(rect.width - 16, 40);
-      const boxH = Math.max(rect.height - 16, 40);
-
-      const dragT =
-        t < 0.28
-          ? 0.04
-          : t < 0.84
-            ? easeInOutCubic((t - 0.28) / 0.56)
-            : 1;
-      const curW = Math.max(12, boxW * dragT);
-      const curH = Math.max(12, boxH * dragT);
-      const alpha = t < 0.85 ? 1 : Math.max(0, 1 - (t - 0.85) / 0.15);
+      const alpha =
+        t < 0.1
+          ? t / 0.1
+          : Math.max(0, 1 - (t - 0.12) / 0.12);
+      if (alpha <= 0.01) {
+        return;
+      }
+      const pad = 6;
+      const boxX = rect.x + pad;
+      const boxY = rect.y + pad;
+      const boxW = Math.max(rect.width - pad * 2, 24);
+      const boxH = Math.max(rect.height - pad * 2, 24);
 
       ctx.save();
-      ctx.fillStyle = hexToRgba(task.color, 0.07 * alpha);
-      ctx.fillRect(boxX, boxY, curW, curH);
-
-      ctx.strokeStyle = hexToRgba(task.color, 0.9 * alpha);
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([6, 4]);
-      ctx.lineDashOffset = -(task.elapsed * 0.03);
-      ctx.strokeRect(boxX, boxY, curW, curH);
+      ctx.fillStyle = hexToRgba(task.color, 0.03 * alpha);
+      drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 10);
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(task.color, 0.72 * alpha);
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
       ctx.setLineDash([]);
-
-      // Four white square corner handles
-      const s = 6;
-      ctx.fillStyle = hexToRgba('#ffffff', alpha);
-      ctx.strokeStyle = hexToRgba(task.color, alpha);
-      ctx.lineWidth = 1.5;
-      const corners: Point[] = [
-        { x: boxX, y: boxY },
-        { x: boxX + curW, y: boxY },
-        { x: boxX, y: boxY + curH },
-        { x: boxX + curW, y: boxY + curH },
-      ];
-      for (const pt of corners) {
-        ctx.fillRect(pt.x - s / 2, pt.y - s / 2, s, s);
-        ctx.strokeRect(pt.x - s / 2, pt.y - s / 2, s, s);
-      }
-
-      // Live pixel dimension micro-badge while dragging
-      if (t >= 0.28 && t < 0.88) {
-        const sizeText = `${Math.round(curW)} × ${Math.round(curH)}`;
-        ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-        const tw = ctx.measureText(sizeText).width;
-        const badgeW = tw + 12;
-        const badgeH = 18;
-        const bx = Math.max(
-          boxX + 4,
-          Math.min(boxX + curW - badgeW - 6, this.width - badgeW - 8),
-        );
-        const by = Math.max(boxY + curH - badgeH - 6, boxY + 4);
-        drawRoundedRect(ctx, bx, by, badgeW, badgeH, 5);
-        ctx.fillStyle = hexToRgba('#0f172a', 0.82 * alpha);
-        ctx.fill();
-        ctx.fillStyle = hexToRgba('#ffffff', alpha);
-        ctx.textBaseline = 'middle';
-        ctx.fillText(sizeText, bx + 6, by + badgeH / 2 + 0.5);
-      }
-
       ctx.restore();
     }
   }
@@ -1216,82 +1514,43 @@ export class SwarmCanvasEngine {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Render active construction overlays (cell borders, Excel column drag selection, chart bounding box)
+    // 1. Render crisp 1.5px cell flash outlines from diagonal column-wave
+    for (const flash of this.cellFlashes) {
+      const alpha = Math.max(0, 1 - flash.elapsed / flash.duration);
+      if (alpha <= 0.01) {
+        continue;
+      }
+      ctx.save();
+      ctx.fillStyle = hexToRgba(flash.color, 0.08 * alpha);
+      ctx.fillRect(flash.rect.x, flash.rect.y, flash.rect.width, flash.rect.height);
+      ctx.strokeStyle = hexToRgba(flash.color, 0.88 * alpha);
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(
+        flash.rect.x + 0.5,
+        flash.rect.y + 0.5,
+        Math.max(flash.rect.width - 1, 1),
+        Math.max(flash.rect.height - 1, 1),
+      );
+      ctx.restore();
+    }
+
+    // 2. Render active task construction overlays
     for (const task of this.activeTasks) {
       if (task.elapsed >= 0 && task.initialized) {
         this.renderTaskVisuals(ctx, task);
       }
     }
 
-    // 2. Render only cursors with opacity > 0 (every visible cursor is task-bound or fading stationary)
+    // 3. Render Act 1 diagonal column-wave micro-pointers (strictly trail-free, no pills)
+    if (this.columnWave) {
+      for (const worker of this.columnWave.workers) {
+        drawMicroPointer(ctx, worker.x, worker.y, worker.color, worker.opacity);
+      }
+    }
+
+    // 4. Render task-bound micro-pointers (strictly trail-free, no pills)
     for (const c of this.cursors) {
-      if (c.opacity <= 0.01) {
-        continue;
-      }
-
-      // Soft, short motion trail (MAX_TRAIL_POINTS = 7)
-      if (c.trail.length > 1) {
-        const baseAlpha = 0.28 * c.opacity;
-        for (let i = 1; i < c.trail.length; i++) {
-          const prev = c.trail[i - 1];
-          const curr = c.trail[i];
-          const ratio = i / c.trail.length;
-          ctx.beginPath();
-          ctx.moveTo(prev.x, prev.y);
-          ctx.lineTo(curr.x, curr.y);
-          ctx.strokeStyle = hexToRgba(c.color, baseAlpha * ratio * ratio);
-          ctx.lineWidth = 2.6 * ratio;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-        }
-      }
-
-      // Crisp triangular pointer
-      ctx.save();
-      ctx.globalAlpha = c.opacity;
-      ctx.translate(c.x, c.y);
-
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(0, 14);
-      ctx.lineTo(4.2, 10.6);
-      ctx.lineTo(10.8, 10.6);
-      ctx.closePath();
-
-      ctx.fillStyle = c.color;
-      ctx.shadowColor = hexToRgba(c.color, 0.32);
-      ctx.shadowBlur = 5;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.restore();
-
-      // Role capsule pill only while actively executing a task
-      if (c.activeLabel && c.taskId !== null && c.opacity > 0.2) {
-        ctx.save();
-        ctx.globalAlpha = c.opacity;
-        ctx.font = '600 11px system-ui, -apple-system, sans-serif';
-        const textWidth = ctx.measureText(c.activeLabel).width;
-        const padX = 7;
-        const pillW = textWidth + padX * 2;
-        const pillH = 20;
-        const px = Math.min(c.x + 12, Math.max(this.width - pillW - 6, 6));
-        const py = Math.min(c.y + 12, Math.max(this.height - pillH - 6, 6));
-
-        drawRoundedRect(ctx, px, py, pillW, pillH, 10);
-        ctx.fillStyle = c.color;
-        ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-        ctx.shadowBlur = 5;
-        ctx.fill();
-        ctx.shadowBlur = 0;
-
-        ctx.fillStyle = '#ffffff';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(c.activeLabel, px + padX, py + pillH / 2 + 0.5);
-        ctx.restore();
-      }
+      drawMicroPointer(ctx, c.x, c.y, c.color, c.opacity);
     }
   }
 

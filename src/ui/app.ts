@@ -223,12 +223,14 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   let columnMap = new Map<string, ColumnMeta>();
   let auditMap = new Map<string, CleanAuditEntry>();
 
-  const filledRows = new Set<number>();
+  const filledCells = new Set<string>();
   let visibleSheetRowIndices: number[] = [];
+  let activeWaveColumnKeys: string[] = [];
   let scheduledCleanKeys = new Set<string>();
   const cleanedCells = new Set<string>();
   const litMetrics = new Set<string>();
   const drawnCharts = new Set<string>();
+  const progressiveRenderedCharts = new Set<string>();
   const flaggedAnomalies = new Map<string, FlagAnomalyEvent>();
   const flaggedAnomalyList: FlagAnomalyEvent[] = [];
   let activeAnomaly: FlagAnomalyEvent | null = null;
@@ -238,6 +240,10 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     host: dom.overlayHost,
     resolveTargetRect: (event) => resolveTargetRect(event),
     resolveSecondaryRect: (event) => resolveSecondaryRect(event),
+    resolveColumnWavePlan: () => resolveColumnWavePlan(),
+    resolveCellRect: (rowIdx, colKey) => resolveCellRect(rowIdx, colKey),
+    onCellReveal: (rowIdx, colKey) => onCellReveal(rowIdx, colKey),
+    onChartProgress: (chartId, progress) => onChartProgress(chartId, progress),
     onEventApply: (event) => applySwarmEvent(event),
     onActChange: (act) => switchAct(act),
     onStatusChange: (status) => updateStatusUi(status),
@@ -483,45 +489,210 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     renderAnomalyPopover(dom, activeAnomaly, flaggedAnomalyList, openAnomaly);
   }
 
+  function revealCellInTable(
+    rowIdx: number,
+    colKey: string,
+    justFilled: boolean,
+  ): void {
+    const row = currentTable.rows[rowIdx];
+    const col = columnMap.get(colKey);
+    if (!row || !col) {
+      return;
+    }
+    const key = `${rowIdx}:${colKey}`;
+    const alreadyFilled = filledCells.has(key);
+    filledCells.add(key);
+
+    if (alreadyFilled && !justFilled) {
+      return;
+    }
+
+    const td = queryCellElement(key);
+    if (!td) {
+      return;
+    }
+    const audit = auditMap.get(key);
+    const isPendingClean =
+      audit !== undefined && scheduledCleanKeys.has(key);
+    const isCleaned =
+      cleanedCells.has(key) || (audit !== undefined && !isPendingClean);
+    populateCellContent(
+      td,
+      row[col.key],
+      col,
+      audit,
+      isCleaned,
+      flaggedAnomalies.get(key),
+      true,
+      justFilled && !alreadyFilled,
+    );
+  }
+
   function revealRowInTable(rowIdx: number, justFilled: boolean): void {
     const row = currentTable.rows[rowIdx];
     if (!row) {
       return;
     }
-    filledRows.add(rowIdx);
     for (const col of currentTable.columns) {
       const key = `${rowIdx}:${col.key}`;
-      const td = queryCellElement(key);
-      if (!td) {
-        continue;
+      if (!filledCells.has(key)) {
+        revealCellInTable(rowIdx, col.key, justFilled);
       }
-      const audit = auditMap.get(key);
-      const isPendingClean =
-        audit !== undefined && scheduledCleanKeys.has(key);
-      const isCleaned =
-        cleanedCells.has(key) || (audit !== undefined && !isPendingClean);
-      populateCellContent(
-        td,
-        row[col.key],
-        col,
-        audit,
-        isCleaned,
-        flaggedAnomalies.get(key),
-        true,
-        justFilled,
-      );
     }
   }
 
-  function ensureAllRowsFilled(): void {
+  function ensureAllCellsFilled(): void {
     for (const rIdx of visibleSheetRowIndices) {
-      if (!filledRows.has(rIdx)) {
-        revealRowInTable(rIdx, false);
+      for (const col of currentTable.columns) {
+        const key = `${rIdx}:${col.key}`;
+        if (!filledCells.has(key)) {
+          revealCellInTable(rIdx, col.key, false);
+        }
       }
     }
-    for (let i = 0; i < currentTable.rows.length; i++) {
-      filledRows.add(i);
+  }
+
+  function resolveColumnWavePlan(): {
+    columnKeys: string[];
+    rowIndices: number[];
+  } | null {
+    if (currentTable.columns.length === 0 || currentTable.rows.length === 0) {
+      return null;
     }
+
+    const maxRows = Math.min(currentTable.rows.length, 12);
+    const visibleSet = new Set(visibleSheetRowIndices);
+    const rowIndices: number[] = [];
+    for (let i = 0; i < maxRows; i++) {
+      if (visibleSet.has(i)) {
+        rowIndices.push(i);
+      }
+    }
+    if (rowIndices.length === 0) {
+      return null;
+    }
+
+    let columnKeys: string[];
+    if (window.innerWidth < 768) {
+      const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
+      const colHeads = Array.from(
+        dom.sheetThead.querySelectorAll<HTMLElement>(
+          'th.col-letter-head[data-col-key]',
+        ),
+      );
+      const visibleCols: string[] = [];
+      for (const th of colHeads) {
+        const r = th.getBoundingClientRect();
+        const key = th.getAttribute('data-col-key');
+        if (
+          key &&
+          r.width > 0 &&
+          r.right > wrapRect.left + 42 &&
+          r.left < wrapRect.right - 4
+        ) {
+          visibleCols.push(key);
+          if (visibleCols.length >= 3) {
+            break;
+          }
+        }
+      }
+      columnKeys =
+        visibleCols.length > 0
+          ? visibleCols
+          : currentTable.columns
+              .slice(0, Math.min(currentTable.columns.length, 3))
+              .map((c) => c.key);
+    } else {
+      columnKeys = currentTable.columns
+        .slice(0, Math.min(currentTable.columns.length, 7))
+        .map((c) => c.key);
+    }
+
+    activeWaveColumnKeys = columnKeys;
+    return { columnKeys, rowIndices };
+  }
+
+  function resolveCellRect(rowIdx: number, colKey: string): DOMRect | null {
+    const td = queryCellElement(`${rowIdx}:${colKey}`);
+    if (!td) {
+      return null;
+    }
+    const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
+    const theadBottom = Math.max(
+      wrapRect.top,
+      dom.sheetThead.getBoundingClientRect().bottom,
+    );
+    const rect = td.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    // Gently scroll down vertically only when needed; never fight horizontally or pull back upward
+    if (rect.bottom > wrapRect.bottom) {
+      dom.sheetScrollWrap.scrollTop += rect.bottom - wrapRect.bottom + 4;
+    }
+    const updated = td.getBoundingClientRect();
+    if (updated.bottom < theadBottom || updated.top > wrapRect.bottom) {
+      return null;
+    }
+    return updated;
+  }
+
+  function onCellReveal(rowIdx: number, colKey: string): void {
+    revealCellInTable(rowIdx, colKey, true);
+    // When the last active wave column finishes this row, silently fill any non-wave columns
+    // (e.g. offscreen columns on mobile or columns > 7 on desktop) so horizontal scroll shows zero blanks
+    if (
+      activeWaveColumnKeys.length > 0 &&
+      colKey === activeWaveColumnKeys[activeWaveColumnKeys.length - 1]
+    ) {
+      const waveSet = new Set(activeWaveColumnKeys);
+      for (const col of currentTable.columns) {
+        if (!waveSet.has(col.key) && !filledCells.has(`${rowIdx}:${col.key}`)) {
+          revealCellInTable(rowIdx, col.key, false);
+        }
+      }
+    }
+  }
+
+  function onChartProgress(
+    chartId: string,
+    progress: number,
+  ): Array<{ x: number; y: number }> | null {
+    const spec = chartSpecMap.get(chartId);
+    const ref = chartRefs.get(chartId);
+    if (!spec || !ref) {
+      return null;
+    }
+    ref.card.classList.remove('is-pending');
+    ref.card.classList.add('is-drawn');
+
+    if ((spec.act ?? 2) !== currentAct) {
+      return null;
+    }
+
+    const localPts = chartManager.renderChartProgressive(
+      ref.canvasBox,
+      spec,
+      progress,
+    );
+    if (progress >= 1) {
+      progressiveRenderedCharts.add(chartId);
+      drawnCharts.add(chartId);
+      return [];
+    }
+
+    if (localPts.length === 0) {
+      return [];
+    }
+
+    const boxRect = ref.canvasBox.getBoundingClientRect();
+    const hostRect = dom.overlayHost.getBoundingClientRect();
+    const offsetX = boxRect.left - hostRect.left;
+    const offsetY = boxRect.top - hostRect.top;
+    return localPts.map((pt) => ({
+      x: offsetX + pt.x,
+      y: offsetY + pt.y,
+    }));
   }
 
   function applySwarmEvent(event: SwarmEvent): void {
@@ -529,12 +700,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       case 'FILL_CELL': {
         if (event.revealAllRemaining) {
           for (const rIdx of visibleSheetRowIndices) {
-            if (!filledRows.has(rIdx)) {
-              revealRowInTable(rIdx, true);
-            }
-          }
-          for (let i = 0; i < currentTable.rows.length; i++) {
-            filledRows.add(i);
+            revealRowInTable(rIdx, true);
           }
           if (runMode === 'showcase' && !swarm.isReducedMotion()) {
             const lastCol = columnLetter(Math.max(currentTable.columns.length - 1, 0));
@@ -567,7 +733,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
       case 'CLEAN_CELL': {
         const key = `${event.rowIndex}:${event.columnKey}`;
-        filledRows.add(event.rowIndex);
+        filledCells.add(key);
         cleanedCells.add(key);
 
         const col = columnMap.get(event.columnKey);
@@ -616,7 +782,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
       case 'FLAG_ANOMALY': {
         const key = `${event.rowIndex}:${event.columnKey}`;
-        filledRows.add(event.rowIndex);
+        filledCells.add(key);
         if (!flaggedAnomalies.has(key)) {
           flaggedAnomalies.set(key, event);
           flaggedAnomalyList.push(event);
@@ -662,8 +828,11 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
               `ACT${chartAct}`,
               `=CHART.${spec.kind.toUpperCase()}("${spec.title}")`,
             );
-            if (chartAct === currentAct) {
-              chartManager.renderChart(ref.canvasBox, spec, true);
+            if (
+              chartAct === currentAct &&
+              !progressiveRenderedCharts.has(event.chartId)
+            ) {
+              chartManager.renderChart(ref.canvasBox, spec, false);
             }
           } else if (chartAct === currentAct) {
             chartManager.renderChart(ref.canvasBox, spec, false);
@@ -684,7 +853,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     updateTogglePlayButton(dom.togglePlayBtn, status.state === 'paused');
 
     if (status.state === 'completed') {
-      ensureAllRowsFilled();
+      ensureAllCellsFilled();
       if (runMode === 'instant' || swarm.isReducedMotion()) {
         setInstantReadyFormula();
       }
@@ -702,10 +871,12 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     currentMetaLabel = metaLabel;
 
     chartManager.disposeAll();
-    filledRows.clear();
+    filledCells.clear();
+    activeWaveColumnKeys = [];
     cleanedCells.clear();
     litMetrics.clear();
     drawnCharts.clear();
+    progressiveRenderedCharts.clear();
     flaggedAnomalies.clear();
     flaggedAnomalyList.length = 0;
     activeAnomaly = null;
@@ -739,12 +910,6 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       !swarm.isReducedMotion() &&
       hasFillEvents;
 
-    if (!useProgressiveFill) {
-      for (let i = 0; i < table.rows.length; i++) {
-        filledRows.add(i);
-      }
-    }
-
     renderKpiStrip(dom.kpiStrip, dashboard.metrics, litMetrics);
     const renderSummary = renderSheetTable(
       dom.sheetThead,
@@ -754,9 +919,16 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       flaggedAnomalies,
       highlightRowIndices,
       scheduledCleanKeys,
-      filledRows,
+      useProgressiveFill ? filledCells : undefined,
     );
     visibleSheetRowIndices = renderSummary.visibleRowIndices;
+    if (!useProgressiveFill) {
+      for (const rIdx of visibleSheetRowIndices) {
+        for (const col of table.columns) {
+          filledCells.add(`${rIdx}:${col.key}`);
+        }
+      }
+    }
     renderAnomalyPopover(dom, null, [], openAnomaly);
 
     if (renderSummary.isTruncated) {
@@ -791,7 +963,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (startImmediately) {
       if (runMode === 'instant' || swarm.isReducedMotion()) {
         swarm.instantFinish();
-        ensureAllRowsFilled();
+        ensureAllCellsFilled();
         switchAct(1);
         setInstantReadyFormula();
       } else {
@@ -1834,20 +2006,22 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     dom.modeShowcaseBtn.classList.remove('is-active');
     const keepAct = currentAct;
     swarm.instantFinish();
-    ensureAllRowsFilled();
+    ensureAllCellsFilled();
     switchAct(keepAct);
     setInstantReadyFormula();
   });
 
   for (const [act, tabBtn] of dom.sheetTabs.entries()) {
     tabBtn.addEventListener('click', () => {
+      ensureAllCellsFilled();
       swarm.jumpToAct(act);
-      if (act > 1) {
-        ensureAllRowsFilled();
-      }
-      if (runMode === 'instant' || swarm.isReducedMotion()) {
+      if (
+        runMode === 'instant' ||
+        swarm.isReducedMotion() ||
+        dom.statusPill.classList.contains('is-paused')
+      ) {
         for (const spec of currentDashboard.charts) {
-          if ((spec.act ?? 2) === act && !drawnCharts.has(spec.id)) {
+          if ((spec.act ?? 2) === act) {
             drawnCharts.add(spec.id);
             const ref = chartRefs.get(spec.id);
             if (ref) {

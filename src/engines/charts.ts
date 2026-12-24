@@ -34,8 +34,11 @@ import {
   type VisualMapComponentOption,
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
+import { sliceChartDatasetForProgress } from '../core/chart-progression';
 import type {
   BarChartDataset,
+  ChartAxisBounds,
+  ChartFocusHint,
   ChartSpec,
   ExportedChartImage,
   HeatmapChartDataset,
@@ -44,6 +47,7 @@ import type {
   SankeyChartDataset,
   ScatterChartDataset,
   TreemapChartDataset,
+  TreemapNode,
 } from '../core/types';
 
 use([
@@ -124,6 +128,7 @@ function buildLineOption(
   dataset: LineChartDataset,
   animate: boolean,
   compact: boolean,
+  axisBounds?: ChartAxisBounds,
 ): SheetEChartsOption {
   const unit = dataset.unit ?? '';
   return {
@@ -161,6 +166,8 @@ function buildLineOption(
     },
     yAxis: {
       type: 'value',
+      ...(axisBounds?.yMin !== undefined ? { min: axisBounds.yMin } : {}),
+      ...(axisBounds?.yMax !== undefined ? { max: axisBounds.yMax } : {}),
       splitLine: { lineStyle: { color: GRID_LINE, type: 'dashed' } },
       axisLabel: {
         color: TEXT_MUTED,
@@ -187,7 +194,7 @@ function buildLineOption(
               ]),
             }
           : undefined,
-        data: s.values,
+        data: s.values.map((v) => (Number.isFinite(v) ? v : null)),
       };
     }),
   };
@@ -197,6 +204,8 @@ function buildBarOption(
   dataset: BarChartDataset,
   animate: boolean,
   compact: boolean,
+  axisBounds?: ChartAxisBounds,
+  isProgressive = false,
 ): SheetEChartsOption {
   const unit = dataset.unit ?? '';
   const horizontal = Boolean(dataset.horizontal);
@@ -204,7 +213,9 @@ function buildBarOption(
   if (horizontal) {
     const reversedCats = [...dataset.categories].reverse();
     const firstSeries = dataset.series[0];
-    const reversedVals = [...(firstSeries?.values ?? [])].reverse();
+    const reversedVals = [...(firstSeries?.values ?? [])]
+      .reverse()
+      .map((v) => (Number.isFinite(v) ? v : 0));
     const total = reversedVals.reduce((a, b) => a + b, 0);
 
     return {
@@ -236,6 +247,8 @@ function buildBarOption(
       },
       xAxis: {
         type: 'value',
+        ...(axisBounds?.xMin !== undefined ? { min: axisBounds.xMin } : {}),
+        ...(axisBounds?.xMax !== undefined ? { max: axisBounds.xMax } : {}),
         splitLine: { lineStyle: { color: GRID_LINE, type: 'dashed' } },
         axisLabel: {
           color: TEXT_MUTED,
@@ -273,7 +286,13 @@ function buildBarOption(
             position: 'right',
             color: TEXT_MUTED,
             fontSize: 11,
-            formatter: (p) => formatCompact(Number(p.value ?? 0), unit),
+            formatter: (p) => {
+              const num = Number(p.value ?? 0);
+              if (isProgressive && num === 0) {
+                return '';
+              }
+              return formatCompact(num, unit);
+            },
           },
         },
       ],
@@ -336,6 +355,8 @@ function buildBarOption(
     },
     yAxis: {
       type: 'value',
+      ...(axisBounds?.yMin !== undefined ? { min: axisBounds.yMin } : {}),
+      ...(axisBounds?.yMax !== undefined ? { max: axisBounds.yMax } : {}),
       splitLine: { lineStyle: { color: GRID_LINE, type: 'dashed' } },
       axisLabel: {
         color: TEXT_MUTED,
@@ -359,7 +380,7 @@ function buildBarOption(
               : [0, 0, 0, 0]
             : [4, 4, 0, 0],
         },
-        data: s.values,
+        data: s.values.map((v) => (Number.isFinite(v) ? v : 0)),
       };
     }),
   };
@@ -369,9 +390,19 @@ function buildScatterOption(
   dataset: ScatterChartDataset,
   animate: boolean,
   compact: boolean,
+  axisBounds?: ChartAxisBounds,
+  allGroups?: string[],
+  maxSizeOverride?: number,
 ): SheetEChartsOption {
-  const groups = Array.from(new Set(dataset.points.map((p) => p.group)));
-  const maxSize = Math.max(...dataset.points.map((p) => p.size), 1);
+  const groups =
+    allGroups && allGroups.length > 0
+      ? allGroups
+      : Array.from(new Set(dataset.points.map((p) => p.group)));
+  const maxSize = Math.max(
+    maxSizeOverride ?? 0,
+    ...dataset.points.map((p) => p.size),
+    1,
+  );
 
   return {
     animation: animate,
@@ -411,6 +442,8 @@ function buildScatterOption(
     },
     xAxis: {
       type: 'value',
+      ...(axisBounds?.xMin !== undefined ? { min: axisBounds.xMin } : {}),
+      ...(axisBounds?.xMax !== undefined ? { max: axisBounds.xMax } : {}),
       name: dataset.xLabel,
       nameLocation: 'middle',
       nameGap: 20,
@@ -420,6 +453,8 @@ function buildScatterOption(
     },
     yAxis: {
       type: 'value',
+      ...(axisBounds?.yMin !== undefined ? { min: axisBounds.yMin } : {}),
+      ...(axisBounds?.yMax !== undefined ? { max: axisBounds.yMax } : {}),
       name: dataset.yLabel,
       nameTextStyle: { color: TEXT_MUTED, fontSize: 11 },
       splitLine: { lineStyle: { color: GRID_LINE, type: 'dashed' } },
@@ -460,11 +495,16 @@ function buildPieOption(
 ): SheetEChartsOption {
   const unit = dataset.unit ?? '';
   const total = dataset.slices.reduce((a, s) => a + s.value, 0);
+  const legendData = dataset.slices
+    .filter((s) => !s.isPlaceholder && s.name)
+    .map((s) => s.name);
 
   return {
     animation: animate,
     animationDuration: animate ? 720 : 0,
-    color: dataset.slices.map((s, idx) => s.color ?? PALETTE[idx % PALETTE.length]),
+    color: dataset.slices.map((s, idx) =>
+      s.isPlaceholder ? 'transparent' : (s.color ?? PALETTE[idx % PALETTE.length]),
+    ),
     title:
       dataset.donut && (dataset.centerValue || dataset.centerLabel)
         ? {
@@ -490,7 +530,15 @@ function buildPieOption(
       borderWidth: 0,
       textStyle: { color: '#f8fafc', fontSize: 12 },
       formatter: (param: unknown) => {
-        const rec = param as { name?: string; value?: number; percent?: number };
+        const rec = param as {
+          name?: string;
+          value?: number;
+          percent?: number;
+          data?: { isPlaceholder?: boolean };
+        };
+        if (rec.data?.isPlaceholder) {
+          return '';
+        }
         const val = Number(rec.value ?? 0);
         const pct =
           rec.percent !== undefined
@@ -509,6 +557,7 @@ function buildPieOption(
       icon: 'circle',
       itemWidth: 9,
       itemHeight: 9,
+      data: legendData,
       textStyle: { color: TEXT_MUTED, fontSize: 11 },
     },
     series: [
@@ -533,7 +582,29 @@ function buildPieOption(
           length: 10,
           length2: 8,
         },
-        data: dataset.slices.map((s) => ({ name: s.name, value: s.value })),
+        data: dataset.slices.map((s, idx) =>
+          s.isPlaceholder
+            ? {
+                name: '',
+                value: s.value,
+                itemStyle: {
+                  color: 'transparent',
+                  borderWidth: 0,
+                  borderColor: 'transparent',
+                },
+                label: { show: false },
+                labelLine: { show: false },
+                tooltip: { show: false },
+                emphasis: { disabled: true },
+              }
+            : {
+                name: s.name,
+                value: s.value,
+                itemStyle: {
+                  color: s.color ?? PALETTE[idx % PALETTE.length],
+                },
+              },
+        ),
       },
     ],
   };
@@ -629,6 +700,33 @@ function buildHeatmapOption(
   };
 }
 
+function mapTreemapNodeData(
+  node: TreemapNode,
+): NonNullable<TreemapSeriesOption['data']>[number] {
+  if (node.isPlaceholder) {
+    return {
+      name: '',
+      value: node.value,
+      itemStyle: {
+        color: 'transparent',
+        borderWidth: 0,
+        borderColor: 'transparent',
+        gapWidth: 0,
+      },
+      label: { show: false },
+      upperLabel: { show: false },
+      emphasis: { disabled: true },
+    };
+  }
+  return {
+    name: node.name,
+    value: node.value,
+    ...(node.children && node.children.length > 0
+      ? { children: node.children.map((child) => mapTreemapNodeData(child)) }
+      : {}),
+  };
+}
+
 function buildTreemapOption(
   dataset: TreemapChartDataset,
   animate: boolean,
@@ -648,8 +746,12 @@ function buildTreemapOption(
         const rec = param as {
           name?: string;
           value?: number;
+          data?: { isPlaceholder?: boolean };
           treePathInfo?: Array<{ name?: string }>;
         };
+        if (rec.data?.isPlaceholder || !rec.name) {
+          return '';
+        }
         const val = Number(rec.value ?? 0);
         const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
         const path = (rec.treePathInfo ?? [])
@@ -695,7 +797,7 @@ function buildTreemapOption(
             itemStyle: { borderColor: '#ffffff', borderWidth: 1.5, gapWidth: 1 },
           },
         ],
-        data: dataset.nodes,
+        data: dataset.nodes.map((node) => mapTreemapNodeData(node)),
       },
     ],
   };
@@ -776,10 +878,18 @@ function buildSankeyOption(
   };
 }
 
+interface BuildOptionExtras {
+  axisBounds?: ChartAxisBounds;
+  isProgressive?: boolean;
+  scatterAllGroups?: string[];
+  scatterMaxSize?: number;
+}
+
 function buildChartOption(
   spec: ChartSpec,
   animate: boolean,
   compact: boolean,
+  extras?: BuildOptionExtras,
 ): SheetEChartsOption | null {
   const dataset = spec.dataset;
   if (!dataset) {
@@ -788,11 +898,24 @@ function buildChartOption(
 
   switch (dataset.kind) {
     case 'line':
-      return buildLineOption(dataset, animate, compact);
+      return buildLineOption(dataset, animate, compact, extras?.axisBounds);
     case 'bar':
-      return buildBarOption(dataset, animate, compact);
+      return buildBarOption(
+        dataset,
+        animate,
+        compact,
+        extras?.axisBounds,
+        Boolean(extras?.isProgressive),
+      );
     case 'scatter':
-      return buildScatterOption(dataset, animate, compact);
+      return buildScatterOption(
+        dataset,
+        animate,
+        compact,
+        extras?.axisBounds,
+        extras?.scatterAllGroups,
+        extras?.scatterMaxSize,
+      );
     case 'pie':
       return buildPieOption(dataset, animate, compact);
     case 'heatmap':
@@ -802,6 +925,228 @@ function buildChartOption(
     case 'sankey':
       return buildSankeyOption(dataset, animate, compact);
   }
+}
+
+function clampLocalPoint(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { x: number; y: number } {
+  return {
+    x: Math.min(Math.max(x, 8), Math.max(width - 8, 8)),
+    y: Math.min(Math.max(y, 8), Math.max(height - 8, 8)),
+  };
+}
+
+function resolveFocusHintsToPixels(
+  instance: ECharts,
+  spec: ChartSpec,
+  focusHints: ChartFocusHint[],
+  axisBounds: ChartAxisBounds | undefined,
+  width: number,
+  height: number,
+): Array<{ x: number; y: number }> {
+  const dataset = spec.dataset;
+  if (!dataset || focusHints.length === 0) {
+    return [];
+  }
+
+  const resolved: Array<{ x: number; y: number }> = [];
+
+  for (const hint of focusHints) {
+    if (hint.kind === 'cartesian') {
+      const catCount =
+        dataset.kind === 'line' || dataset.kind === 'bar'
+          ? Math.max(dataset.categories.length, 1)
+          : 1;
+      const coord: [number, number] = hint.horizontal
+        ? [hint.yValue, Math.max(0, catCount - 1 - hint.xIndex)]
+        : [hint.xIndex, hint.yValue];
+
+      let pixel: unknown = null;
+      try {
+        pixel = instance.convertToPixel(
+          { seriesIndex: hint.seriesIndex },
+          coord,
+        );
+      } catch {
+        pixel = null;
+      }
+
+      if (
+        Array.isArray(pixel) &&
+        pixel.length >= 2 &&
+        Number.isFinite(Number(pixel[0])) &&
+        Number.isFinite(Number(pixel[1]))
+      ) {
+        resolved.push(
+          clampLocalPoint(Number(pixel[0]), Number(pixel[1]), width, height),
+        );
+      } else if (hint.horizontal) {
+        const xSpan = Math.max(
+          (axisBounds?.xMax ?? 1) - (axisBounds?.xMin ?? 0),
+          1e-6,
+        );
+        const xRatio = Math.min(
+          1,
+          Math.max(0, (hint.yValue - (axisBounds?.xMin ?? 0)) / xSpan),
+        );
+        const yRatio = (hint.xIndex + 0.5) / catCount;
+        resolved.push(
+          clampLocalPoint(
+            width * (0.28 + xRatio * 0.58),
+            height * (0.1 + yRatio * 0.8),
+            width,
+            height,
+          ),
+        );
+      } else {
+        const ySpan = Math.max(
+          (axisBounds?.yMax ?? 1) - (axisBounds?.yMin ?? 0),
+          1e-6,
+        );
+        const yRatio = Math.min(
+          1,
+          Math.max(0, (hint.yValue - (axisBounds?.yMin ?? 0)) / ySpan),
+        );
+        const xRatio = catCount > 1 ? hint.xIndex / (catCount - 1) : 0.5;
+        resolved.push(
+          clampLocalPoint(
+            width * (0.14 + xRatio * 0.78),
+            height * (0.84 - yRatio * 0.66),
+            width,
+            height,
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (hint.kind === 'scatter') {
+      let pixel: unknown = null;
+      try {
+        pixel = instance.convertToPixel(
+          { seriesIndex: hint.seriesIndex },
+          [hint.x, hint.y],
+        );
+      } catch {
+        pixel = null;
+      }
+
+      if (
+        Array.isArray(pixel) &&
+        pixel.length >= 2 &&
+        Number.isFinite(Number(pixel[0])) &&
+        Number.isFinite(Number(pixel[1]))
+      ) {
+        resolved.push(
+          clampLocalPoint(Number(pixel[0]), Number(pixel[1]), width, height),
+        );
+      } else {
+        const xSpan = Math.max(
+          (axisBounds?.xMax ?? 1) - (axisBounds?.xMin ?? 0),
+          1e-6,
+        );
+        const ySpan = Math.max(
+          (axisBounds?.yMax ?? 1) - (axisBounds?.yMin ?? 0),
+          1e-6,
+        );
+        const nx = Math.min(
+          1,
+          Math.max(0, (hint.x - (axisBounds?.xMin ?? 0)) / xSpan),
+        );
+        const ny = Math.min(
+          1,
+          Math.max(0, (hint.y - (axisBounds?.yMin ?? 0)) / ySpan),
+        );
+        resolved.push(
+          clampLocalPoint(
+            width * (0.14 + nx * 0.78),
+            height * (0.82 - ny * 0.64),
+            width,
+            height,
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (hint.kind === 'heatmap') {
+      let pixel: unknown = null;
+      try {
+        pixel = instance.convertToPixel(
+          { seriesIndex: 0 },
+          [hint.xi, hint.yi],
+        );
+      } catch {
+        pixel = null;
+      }
+
+      if (
+        Array.isArray(pixel) &&
+        pixel.length >= 2 &&
+        Number.isFinite(Number(pixel[0])) &&
+        Number.isFinite(Number(pixel[1]))
+      ) {
+        resolved.push(
+          clampLocalPoint(Number(pixel[0]), Number(pixel[1]), width, height),
+        );
+      } else if (dataset.kind === 'heatmap') {
+        const xLen = Math.max(dataset.xLabels.length, 1);
+        const yLen = Math.max(dataset.yLabels.length, 1);
+        const nx = (hint.xi + 0.5) / xLen;
+        const ny = 1 - (hint.yi + 0.5) / yLen;
+        resolved.push(
+          clampLocalPoint(
+            width * (0.18 + nx * 0.74),
+            height * (0.1 + ny * 0.72),
+            width,
+            height,
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (hint.kind === 'pie-arc') {
+      const cx = width * 0.5;
+      const cy = height * 0.46;
+      const minDim = Math.min(width, height);
+      const isDonut = dataset.kind === 'pie' && Boolean(dataset.donut);
+      const radiusRatio = isDonut ? 0.325 : 0.24;
+      const radius = minDim * radiusRatio;
+      const arcRatio = Math.min(
+        1,
+        Math.max(0, hint.startRatio + (hint.endRatio - hint.startRatio) * 0.85),
+      );
+      const angle = -Math.PI / 2 + arcRatio * Math.PI * 2;
+      resolved.push(
+        clampLocalPoint(
+          cx + Math.cos(angle) * radius,
+          cy + Math.sin(angle) * radius,
+          width,
+          height,
+        ),
+      );
+      continue;
+    }
+
+    if (hint.kind === 'normalized') {
+      const padX = width * 0.06;
+      const padY = height * 0.08;
+      resolved.push(
+        clampLocalPoint(
+          padX + hint.nx * Math.max(width - padX * 2, 1),
+          padY + hint.ny * Math.max(height - padY * 2, 1),
+          width,
+          height,
+        ),
+      );
+    }
+  }
+
+  return resolved;
 }
 
 interface ManagedChart {
@@ -820,6 +1165,7 @@ interface PendingChart {
 export class ChartManager {
   private readonly charts = new Map<string, ManagedChart>();
   private readonly pending = new Map<string, PendingChart>();
+  private readonly progressiveSteps = new Map<string, number>();
   private readonly observedElements = new Set<HTMLElement>();
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -838,6 +1184,7 @@ export class ChartManager {
     animate: boolean,
   ): void {
     this.observe(container);
+    this.progressiveSteps.delete(spec.id);
 
     const rect = container.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
@@ -869,6 +1216,95 @@ export class ChartManager {
     instance.resize();
   }
 
+  public renderChartProgressive(
+    container: HTMLElement,
+    spec: ChartSpec,
+    progress: number,
+  ): Array<{ x: number; y: number }> {
+    this.observe(container);
+    if (!spec.dataset) {
+      return [];
+    }
+
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return [];
+    }
+
+    const clamped = Number.isFinite(progress)
+      ? Math.min(Math.max(progress, 0), 1)
+      : 1;
+
+    if (clamped >= 1) {
+      this.progressiveSteps.delete(spec.id);
+      this.renderChart(container, spec, false);
+      return [];
+    }
+
+    this.pending.delete(spec.id);
+    const frame = sliceChartDatasetForProgress(spec.dataset, clamped);
+    const compact = rect.width < 360;
+    const prevStep = this.progressiveSteps.get(spec.id);
+    const existing = this.charts.get(spec.id);
+
+    let instance: ECharts;
+    let freshlyCreated = false;
+    if (existing && existing.container === container) {
+      instance = existing.instance;
+    } else {
+      if (existing) {
+        existing.instance.dispose();
+      }
+      instance = init(container, undefined, { renderer: 'canvas' });
+      freshlyCreated = true;
+    }
+
+    if (freshlyCreated || prevStep !== frame.stepIndex || existing?.compact !== compact) {
+      const extras: BuildOptionExtras = {
+        axisBounds: frame.axisBounds,
+        isProgressive: true,
+      };
+      if (spec.dataset.kind === 'scatter') {
+        extras.scatterAllGroups = Array.from(
+          new Set(spec.dataset.points.map((p) => p.group)),
+        );
+        extras.scatterMaxSize = Math.max(
+          ...spec.dataset.points.map((p) => p.size),
+          1,
+        );
+      }
+
+      const slicedSpec: ChartSpec = {
+        ...spec,
+        dataset: frame.dataset,
+      };
+      const option = buildChartOption(slicedSpec, true, compact, extras);
+      if (option) {
+        option.animation = true;
+        option.animationDuration = 150;
+        option.animationDurationUpdate = 160;
+        option.animationEasingUpdate = 'cubicOut';
+        instance.setOption(option, {
+          notMerge: freshlyCreated || prevStep === undefined,
+        });
+        if (freshlyCreated || prevStep === undefined) {
+          instance.resize();
+        }
+      }
+      this.progressiveSteps.set(spec.id, frame.stepIndex);
+      this.charts.set(spec.id, { container, instance, spec, compact });
+    }
+
+    return resolveFocusHintsToPixels(
+      instance,
+      spec,
+      frame.focusHints,
+      frame.axisBounds,
+      rect.width,
+      rect.height,
+    );
+  }
+
   public resizeAll(): void {
     this.scheduleResizeAndFlush();
   }
@@ -895,6 +1331,7 @@ export class ChartManager {
     }
     this.charts.clear();
     this.pending.clear();
+    this.progressiveSteps.clear();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
     }
