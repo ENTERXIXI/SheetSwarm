@@ -212,7 +212,7 @@ export function createWorkspaceDom(
 
   const brandBadge = document.createElement('span');
   brandBadge.className = 'brand-badge';
-  brandBadge.textContent = '30 光标 AI 表格看板';
+  brandBadge.textContent = '多智能体协同表格看板';
 
   brandGroup.append(brandLogo, brandTitle, brandBadge);
 
@@ -264,7 +264,7 @@ export function createWorkspaceDom(
   speedGroup.setAttribute('aria-label', '播放倍速');
 
   const speedButtons = new Map<SwarmSpeed, HTMLButtonElement>();
-  const speeds: SwarmSpeed[] = [1, 1.5, 2];
+  const speeds: SwarmSpeed[] = [0.5, 1, 1.5, 2];
   for (const spd of speeds) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -379,7 +379,7 @@ export function createWorkspaceDom(
   statusDot.className = 'status-dot';
   const statusText = document.createElement('span');
   statusText.className = 'status-text';
-  statusText.textContent = '准备启动 30 代理蜂群…';
+  statusText.textContent = '准备启动协同代理…';
   const statusCounter = document.createElement('span');
   statusCounter.className = 'status-counter';
   statusCounter.textContent = '0/0';
@@ -543,7 +543,7 @@ export function createWorkspaceDom(
 
   const dropTitle = document.createElement('h2');
   dropTitle.className = 'drop-overlay-title';
-  dropTitle.textContent = '松开鼠标，立即启动 30 光标本地解析';
+  dropTitle.textContent = '松开鼠标，立即启动本地协同解析';
 
   const dropSub = document.createElement('p');
   dropSub.className = 'drop-overlay-sub';
@@ -1007,6 +1007,7 @@ export interface SheetRenderSummary {
   shownRowCount: number;
   totalRowCount: number;
   isTruncated: boolean;
+  visibleRowIndices: number[];
 }
 
 export function renderSheetTable(
@@ -1017,6 +1018,7 @@ export function renderSheetTable(
   anomalyMap: Map<string, FlagAnomalyEvent>,
   highlightRowIndices?: Set<number>,
   scheduledCleanKeys?: Set<string>,
+  filledRows?: Set<number>,
 ): SheetRenderSummary {
   thead.innerHTML = '';
   tbody.innerHTML = '';
@@ -1102,16 +1104,20 @@ export function renderSheetTable(
 
     const row = table.rows[rowIdx];
     const tr = document.createElement('tr');
+    tr.setAttribute('data-row-index', String(rowIdx));
 
     const rowNumTd = document.createElement('td');
     rowNumTd.className = 'row-num-col';
     rowNumTd.textContent = String(rowIdx + 1);
     tr.appendChild(rowNumTd);
 
+    const isRowFilled = filledRows ? filledRows.has(rowIdx) : true;
+
     for (const col of table.columns) {
       const td = document.createElement('td');
       const cellKey = `${rowIdx}:${col.key}`;
       td.setAttribute('data-cell', cellKey);
+      td.setAttribute('data-col-key', col.key);
 
       const isNum =
         col.type === 'currency' ||
@@ -1128,10 +1134,20 @@ export function renderSheetTable(
       const isPendingSwarmClean =
         audit !== undefined &&
         (!scheduledCleanKeys || scheduledCleanKeys.has(cellKey));
-      const isCleaned = cleanedKeys.has(cellKey) || (audit !== undefined && !isPendingSwarmClean);
+      const isCleaned =
+        cleanedKeys.has(cellKey) || (audit !== undefined && !isPendingSwarmClean);
       const anomaly = anomalyMap.get(cellKey);
 
-      populateCellContent(td, row[col.key], col, audit, isCleaned, anomaly);
+      populateCellContent(
+        td,
+        row[col.key],
+        col,
+        audit,
+        isCleaned,
+        anomaly,
+        isRowFilled,
+        false,
+      );
       tr.appendChild(td);
     }
 
@@ -1154,6 +1170,7 @@ export function renderSheetTable(
     shownRowCount: visibleRowIndices.length,
     totalRowCount,
     isTruncated,
+    visibleRowIndices,
   };
 }
 
@@ -1164,10 +1181,31 @@ export function populateCellContent(
   audit: CleanAuditEntry | undefined,
   isCleaned: boolean,
   anomaly: FlagAnomalyEvent | undefined,
+  isFilled = true,
+  justFilled = false,
 ): void {
   td.innerHTML = '';
-  td.classList.remove('cell-dirty', 'cell-cleaned', 'cell-anomaly');
+  td.classList.remove(
+    'cell-dirty',
+    'cell-cleaned',
+    'cell-anomaly',
+    'cell-unfilled',
+    'cell-just-filled',
+  );
   td.removeAttribute('title');
+
+  if (!isFilled) {
+    td.classList.add('cell-unfilled');
+    const skeleton = document.createElement('span');
+    skeleton.className = 'cell-skeleton';
+    skeleton.setAttribute('aria-hidden', 'true');
+    td.appendChild(skeleton);
+    return;
+  }
+
+  if (justFilled) {
+    td.classList.add('cell-just-filled');
+  }
 
   if (audit && !isCleaned) {
     td.classList.add('cell-dirty');
@@ -1247,7 +1285,7 @@ export function renderBiGrid(
 
     const waitingHint = document.createElement('div');
     waitingHint.className = 'chart-waiting-hint';
-    waitingHint.textContent = '等待多光标蜂群施工绘制…';
+    waitingHint.setAttribute('aria-hidden', 'true');
 
     card.append(head, canvasBox, waitingHint);
     container.appendChild(card);

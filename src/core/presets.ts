@@ -205,18 +205,101 @@ function buildSankey3Layer(
   return { kind: 'sankey', nodes, links, unit };
 }
 
+function buildFillEvents(
+  table: DataTable,
+  preferredColKeys: string[],
+  startSeq: number,
+  startElapsed: number,
+): { events: SwarmEvent[]; nextSeq: number; nextElapsed: number } {
+  const events: SwarmEvent[] = [];
+  let seq = startSeq;
+  let elapsed = startElapsed;
+  const totalRows = table.rows.length;
+  if (totalRows === 0) {
+    return { events, nextSeq: seq, nextElapsed: elapsed };
+  }
+
+  const validKeys = preferredColKeys.filter((k) =>
+    table.columns.some((c) => c.key === k),
+  );
+  const colPool =
+    validKeys.length > 0 ? validKeys : table.columns.map((c) => c.key);
+
+  const sampleLimit = Math.min(totalRows, 12);
+  const targetEvents = sampleLimit <= 8 ? sampleLimit : 8;
+  const pairCount = Math.max(0, sampleLimit - targetEvents);
+  const singleCount = targetEvents - pairCount;
+  const fillColors = ['#2563eb', '#0ea5e9', '#6366f1'];
+
+  let rowCursor = 0;
+  for (let i = 0; i < targetEvents && rowCursor < sampleLimit; i++) {
+    const batchSize = i < singleCount ? 1 : 2;
+    const rowIndices: number[] = [];
+    for (let k = 0; k < batchSize && rowCursor < sampleLimit; k++) {
+      rowIndices.push(rowCursor++);
+    }
+    const firstRow = rowIndices[0];
+    const lastRow = rowIndices[rowIndices.length - 1];
+    const durationMs = 380;
+    const colKey = colPool[i % colPool.length];
+    const label =
+      rowIndices.length === 1
+        ? `录入第 ${firstRow + 1} 行数据`
+        : `录入第 ${firstRow + 1}~${lastRow + 1} 行数据`;
+
+    events.push({
+      id: `evt-${seq++}`,
+      type: 'FILL_CELL',
+      act: 1,
+      timestamp: elapsed,
+      durationMs,
+      cursorColor: fillColors[i % fillColors.length],
+      cursorCount: 3,
+      label,
+      rowIndex: firstRow,
+      columnKey: colKey,
+      rowIndices,
+    });
+    elapsed += durationMs;
+  }
+
+  if (totalRows > sampleLimit) {
+    const durationMs = 380;
+    events.push({
+      id: `evt-${seq++}`,
+      type: 'FILL_CELL',
+      act: 1,
+      timestamp: elapsed,
+      durationMs,
+      cursorColor: '#2563eb',
+      cursorCount: 3,
+      label: `批量补齐第 ${sampleLimit + 1}~${totalRows} 行明细`,
+      rowIndex: Math.min(sampleLimit, totalRows - 1),
+      columnKey: colPool[0],
+      revealAllRemaining: true,
+    });
+    elapsed += durationMs;
+  }
+
+  return { events, nextSeq: seq, nextElapsed: elapsed };
+}
+
 function buildSwarmEvents(
+  table: DataTable,
   auditLogs: CleanAuditEntry[],
   metrics: MetricSummary[],
   anomalies: Array<Omit<FlagAnomalyEvent, 'id' | 'type'>>,
   charts: ChartSpec[],
+  metricColumnMap: Record<string, string>,
+  preferredFillCols: string[],
 ): SwarmEvent[] {
-  const events: SwarmEvent[] = [];
-  let seq = 1;
-  let elapsed = 0;
+  const fillPhase = buildFillEvents(table, preferredFillCols, 1, 0);
+  const events: SwarmEvent[] = [...fillPhase.events];
+  let seq = fillPhase.nextSeq;
+  let elapsed = fillPhase.nextElapsed;
 
   for (const log of auditLogs) {
-    const durationMs = 420;
+    const durationMs = 620;
     events.push({
       id: `evt-${seq++}`,
       type: 'CLEAN_CELL',
@@ -224,7 +307,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#10b981',
-      cursorCount: 4,
+      cursorCount: 2,
       label: `清洗第 ${log.rowIndex + 1} 行「${log.columnKey}」`,
       rowIndex: log.rowIndex,
       columnKey: log.columnKey,
@@ -236,7 +319,7 @@ function buildSwarmEvents(
   }
 
   for (const metric of metrics) {
-    const durationMs = 460;
+    const durationMs = 760;
     events.push({
       id: `evt-${seq++}`,
       type: 'CALC_METRIC',
@@ -244,8 +327,9 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#2563eb',
-      cursorCount: 5,
+      cursorCount: 1,
       metricId: metric.id,
+      columnKey: metricColumnMap[metric.id],
       label: `${metric.label} = ${metric.formattedValue}`,
       value: metric.value,
       formula: metric.formula,
@@ -254,7 +338,7 @@ function buildSwarmEvents(
   }
 
   for (const anomaly of anomalies) {
-    const durationMs = 560;
+    const durationMs = 760;
     events.push({
       id: `evt-${seq++}`,
       type: 'FLAG_ANOMALY',
@@ -262,7 +346,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#f97316',
-      cursorCount: 4,
+      cursorCount: 1,
       label: `异动预警：第 ${anomaly.rowIndex + 1} 行`,
       ...anomaly,
     });
@@ -284,7 +368,7 @@ function buildSwarmEvents(
   const act3Charts = charts.filter((c) => c.act === 3);
 
   act2Charts.forEach((chart, idx) => {
-    const durationMs = 660;
+    const durationMs = 920;
     events.push({
       id: `evt-${seq++}`,
       type: 'DRAW_CHART',
@@ -292,7 +376,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: chartPalette[idx % chartPalette.length],
-      cursorCount: 8,
+      cursorCount: 2,
       label: `绘制 ${chart.title}`,
       chartId: chart.id,
       chartKind: chart.kind,
@@ -302,7 +386,7 @@ function buildSwarmEvents(
   });
 
   act3Charts.forEach((chart, idx) => {
-    const durationMs = 680;
+    const durationMs = 920;
     events.push({
       id: `evt-${seq++}`,
       type: 'DRAW_CHART',
@@ -310,7 +394,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: chartPalette[(idx + 4) % chartPalette.length],
-      cursorCount: 10,
+      cursorCount: 2,
       label: `构建 ${chart.title}`,
       chartId: chart.id,
       chartKind: chart.kind,
@@ -712,7 +796,20 @@ function buildEcommercePreset(): PresetBundle {
     },
   ];
 
-  const events = buildSwarmEvents(auditLogs, metrics, anomalies, charts);
+  const events = buildSwarmEvents(
+    table,
+    auditLogs,
+    metrics,
+    anomalies,
+    charts,
+    {
+      'metric-total-gmv': 'gmv',
+      'metric-total-profit': 'profit',
+      'metric-avg-roi': 'roi',
+      'metric-margin-rate': 'profit',
+    },
+    ['gmv', 'channel', 'profit', 'orders'],
+  );
 
   const dashboard: DashboardSpec = {
     title: '全渠道电商经营智能看板',
@@ -1127,7 +1224,20 @@ function buildPersonalLedgerPreset(): PresetBundle {
     },
   ];
 
-  const events = buildSwarmEvents(auditLogs, metrics, anomalies, charts);
+  const events = buildSwarmEvents(
+    table,
+    auditLogs,
+    metrics,
+    anomalies,
+    charts,
+    {
+      'ledger-total-expense': 'amount',
+      'ledger-avg-ticket': 'amount',
+      'ledger-max-expense': 'amount',
+      'ledger-discretionary-rate': 'amount',
+    },
+    ['amount', 'category', 'merchant', 'account'],
+  );
 
   const dashboard: DashboardSpec = {
     title: '个人月度收支智能分析看板',

@@ -606,12 +606,43 @@ body {
   color: #1e3a8a;
 }
 
-.sheet-table tbody tr:nth-child(even) td:not(.row-num-col):not(.is-core-metric):not(.cell-cleaned):not(.cell-anomaly) {
+.sheet-table tbody tr:nth-child(even) td:not(.row-num-col):not(.is-core-metric):not(.cell-cleaned):not(.cell-anomaly):not(.cell-unfilled) {
   background: #fafcff;
 }
 
 .sheet-table tbody tr:hover td:not(.row-num-col) {
   filter: brightness(0.985);
+}
+
+.sheet-table td.cell-unfilled {
+  background: #ffffff !important;
+  color: transparent;
+}
+
+.cell-skeleton {
+  display: inline-block;
+  width: 68%;
+  min-width: 28px;
+  max-width: 82px;
+  height: 10px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #f1f5f9 0%, #e2e8f0 50%, #f1f5f9 100%);
+  vertical-align: middle;
+  opacity: 0.72;
+}
+
+.sheet-table td.cell-just-filled {
+  animation: cellFillFade 0.55s ease-out;
+}
+
+@keyframes cellFillFade {
+  0% {
+    background-color: #dbeafe;
+    box-shadow: inset 0 0 0 1px #60a5fa;
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px transparent;
+  }
 }
 
 .sheet-table td.cell-dirty {
@@ -805,13 +836,19 @@ body {
 }
 
 .chart-card.is-pending {
-  opacity: 0.52;
+  opacity: 0.72;
   border-style: dashed;
-  border-color: var(--border-strong);
+  border-color: #cbd5e1;
+  background-color: #fafcff;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.1) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.1) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 .chart-card.is-drawn {
   opacity: 1;
+  background-image: none;
   border-color: var(--border-hairline);
   box-shadow: var(--shadow-md);
 }
@@ -861,17 +898,6 @@ body {
 }
 
 .chart-waiting-hint {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  color: var(--text-muted);
-  pointer-events: none;
-}
-
-.chart-card.is-drawn .chart-waiting-hint {
   display: none;
 }
 
@@ -960,6 +986,15 @@ body {
 
   .brand-badge {
     display: none;
+  }
+
+  .ribbon-controls {
+    gap: 5px;
+  }
+
+  .seg-btn {
+    padding: 4px 6px;
+    font-size: 11px;
   }
 
   .ribbon-right {

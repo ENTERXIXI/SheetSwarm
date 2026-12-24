@@ -189,6 +189,8 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   let columnMap = new Map<string, ColumnMeta>();
   let auditMap = new Map<string, CleanAuditEntry>();
 
+  const filledRows = new Set<number>();
+  let visibleSheetRowIndices: number[] = [];
   const cleanedCells = new Set<string>();
   const litMetrics = new Set<string>();
   const drawnCharts = new Set<string>();
@@ -199,8 +201,8 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
   const swarm = new SwarmCanvasEngine({
     host: dom.overlayHost,
-    cursorCount: 30,
     resolveTargetRect: (event) => resolveTargetRect(event),
+    resolveSecondaryRect: (event) => resolveSecondaryRect(event),
     onEventApply: (event) => applySwarmEvent(event),
     onActChange: (act) => switchAct(act),
     onStatusChange: (status) => updateStatusUi(status),
@@ -224,26 +226,52 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     return dom.sheetTbody.querySelector<HTMLTableCellElement>(selector);
   }
 
+  function scrollCellIntoSheetView(el: HTMLElement): DOMRect {
+    const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const outOfView =
+      rect.top < wrapRect.top ||
+      rect.bottom > wrapRect.bottom ||
+      rect.left < wrapRect.left ||
+      rect.right > wrapRect.right;
+    if (outOfView) {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    return el.getBoundingClientRect();
+  }
+
   function resolveTargetRect(event: SwarmEvent): DOMRect | null {
+    if (event.type === 'FILL_CELL') {
+      const colKey = event.columnKey ?? currentTable.columns[0]?.key ?? '';
+      const cell =
+        queryCellElement(`${event.rowIndex}:${colKey}`) ??
+        dom.sheetTbody.querySelector<HTMLElement>(
+          `tr[data-row-index="${event.rowIndex}"]`,
+        );
+      if (cell) {
+        return scrollCellIntoSheetView(cell);
+      }
+      return null;
+    }
+
     if (event.type === 'CLEAN_CELL' || event.type === 'FLAG_ANOMALY') {
       const cell = queryCellElement(`${event.rowIndex}:${event.columnKey}`);
       if (cell) {
-        const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
-        const cellRect = cell.getBoundingClientRect();
-        const outOfView =
-          cellRect.top < wrapRect.top ||
-          cellRect.bottom > wrapRect.bottom ||
-          cellRect.left < wrapRect.left ||
-          cellRect.right > wrapRect.right;
-        if (outOfView) {
-          cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        }
-        return cell.getBoundingClientRect();
+        return scrollCellIntoSheetView(cell);
       }
       return null;
     }
 
     if (event.type === 'CALC_METRIC') {
+      const card = dom.kpiStrip.querySelector<HTMLElement>(
+        `[data-metric-id="${escapeAttrValue(event.metricId)}"]`,
+      );
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          return rect;
+        }
+      }
       return dom.fxBar.getBoundingClientRect();
     }
 
@@ -276,6 +304,52 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     }
 
     return null;
+  }
+
+  function resolveSecondaryRect(event: SwarmEvent): DOMRect | null {
+    if (event.type !== 'CALC_METRIC' || !event.columnKey) {
+      return null;
+    }
+    const cells = dom.sheetTbody.querySelectorAll<HTMLTableCellElement>(
+      `td[data-col-key="${escapeAttrValue(event.columnKey)}"]`,
+    );
+    if (cells.length === 0) {
+      return null;
+    }
+
+    const wrapRect = dom.sheetScrollWrap.getBoundingClientRect();
+    const theadRect = dom.sheetThead.getBoundingClientRect();
+    const visibleTop = Math.max(wrapRect.top, theadRect.bottom);
+    const visibleBottom = wrapRect.bottom;
+    const visibleLeft = wrapRect.left;
+    const visibleRight = wrapRect.right;
+
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+
+    for (const cell of cells) {
+      const r = cell.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) {
+        continue;
+      }
+      if (r.bottom <= visibleTop || r.top >= visibleBottom) {
+        continue;
+      }
+      if (r.right <= visibleLeft || r.left >= visibleRight) {
+        continue;
+      }
+      minLeft = Math.min(minLeft, Math.max(r.left, visibleLeft));
+      minTop = Math.min(minTop, Math.max(r.top, visibleTop));
+      maxRight = Math.max(maxRight, Math.min(r.right, visibleRight));
+      maxBottom = Math.max(maxBottom, Math.min(r.bottom, visibleBottom));
+    }
+
+    if (!Number.isFinite(minLeft) || maxRight <= minLeft || maxBottom <= minTop) {
+      return null;
+    }
+    return new DOMRect(minLeft, minTop, maxRight - minLeft, maxBottom - minTop);
   }
 
   function switchAct(act: DashboardAct): void {
@@ -315,10 +389,97 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     renderAnomalyPopover(dom, activeAnomaly, flaggedAnomalyList, openAnomaly);
   }
 
+  function revealRowInTable(rowIdx: number, justFilled: boolean): void {
+    const row = currentTable.rows[rowIdx];
+    if (!row) {
+      return;
+    }
+    filledRows.add(rowIdx);
+    for (const col of currentTable.columns) {
+      const key = `${rowIdx}:${col.key}`;
+      const td = queryCellElement(key);
+      if (!td) {
+        continue;
+      }
+      const audit = auditMap.get(key);
+      const isPendingClean =
+        audit !== undefined &&
+        currentDashboard.events.some(
+          (e) =>
+            e.type === 'CLEAN_CELL' &&
+            e.rowIndex === rowIdx &&
+            e.columnKey === col.key,
+        );
+      const isCleaned =
+        cleanedCells.has(key) || (audit !== undefined && !isPendingClean);
+      populateCellContent(
+        td,
+        row[col.key],
+        col,
+        audit,
+        isCleaned,
+        flaggedAnomalies.get(key),
+        true,
+        justFilled,
+      );
+    }
+  }
+
+  function ensureAllRowsFilled(): void {
+    for (const rIdx of visibleSheetRowIndices) {
+      if (!filledRows.has(rIdx)) {
+        revealRowInTable(rIdx, false);
+      }
+    }
+    for (let i = 0; i < currentTable.rows.length; i++) {
+      filledRows.add(i);
+    }
+  }
+
   function applySwarmEvent(event: SwarmEvent): void {
     switch (event.type) {
+      case 'FILL_CELL': {
+        if (event.revealAllRemaining) {
+          for (const rIdx of visibleSheetRowIndices) {
+            if (!filledRows.has(rIdx)) {
+              revealRowInTable(rIdx, true);
+            }
+          }
+          for (let i = 0; i < currentTable.rows.length; i++) {
+            filledRows.add(i);
+          }
+          if (runMode === 'showcase' && !swarm.isReducedMotion()) {
+            const lastCol = columnLetter(Math.max(currentTable.columns.length - 1, 0));
+            pulseFxBar(
+              'FILL',
+              `=FILL_RANGE(A2:${lastCol}${currentTable.rows.length + 1})  // 补齐全部 ${currentTable.rows.length} 行明细`,
+            );
+          }
+        } else {
+          const targetRows =
+            event.rowIndices && event.rowIndices.length > 0
+              ? event.rowIndices
+              : [event.rowIndex];
+          for (const rIdx of targetRows) {
+            revealRowInTable(rIdx, true);
+          }
+          if (runMode === 'showcase' && !swarm.isReducedMotion()) {
+            const col =
+              (event.columnKey ? columnMap.get(event.columnKey) : undefined) ??
+              currentTable.columns[0];
+            const colIdx = col?.originalIndex ?? 0;
+            const cellRef = `${columnLetter(colIdx)}${event.rowIndex + 2}`;
+            const rawVal = col ? currentTable.rows[event.rowIndex]?.[col.key] : '';
+            const formatted = col ? formatCellDisplay(rawVal, col) : String(rawVal ?? '');
+            pulseFxBar(cellRef, `=INPUT(${cellRef}, "${formatted}")`);
+          }
+        }
+        break;
+      }
+
       case 'CLEAN_CELL': {
         const key = `${event.rowIndex}:${event.columnKey}`;
+        filledRows.add(event.rowIndex);
         cleanedCells.add(key);
 
         const col = columnMap.get(event.columnKey);
@@ -343,6 +504,8 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
             auditMap.get(key),
             true,
             flaggedAnomalies.get(key),
+            true,
+            false,
           );
         }
         break;
@@ -365,6 +528,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
       case 'FLAG_ANOMALY': {
         const key = `${event.rowIndex}:${event.columnKey}`;
+        filledRows.add(event.rowIndex);
         if (!flaggedAnomalies.has(key)) {
           flaggedAnomalies.set(key, event);
           flaggedAnomalyList.push(event);
@@ -388,6 +552,8 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
             auditMap.get(key),
             cleanedCells.has(key),
             event,
+            true,
+            false,
           );
         }
 
@@ -429,11 +595,11 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
     updateTogglePlayButton(dom.togglePlayBtn, status.state === 'paused');
 
-    if (
-      status.state === 'completed' &&
-      (runMode === 'instant' || swarm.isReducedMotion())
-    ) {
-      setInstantReadyFormula();
+    if (status.state === 'completed') {
+      ensureAllRowsFilled();
+      if (runMode === 'instant' || swarm.isReducedMotion()) {
+        setInstantReadyFormula();
+      }
     }
   }
 
@@ -448,6 +614,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     currentMetaLabel = metaLabel;
 
     chartManager.disposeAll();
+    filledRows.clear();
     cleanedCells.clear();
     litMetrics.clear();
     drawnCharts.clear();
@@ -466,12 +633,27 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
 
     const highlightRowIndices = new Set<number>();
     const scheduledCleanKeys = new Set<string>();
+    let hasFillEvents = false;
     for (const evt of dashboard.events) {
-      if (evt.type === 'CLEAN_CELL') {
+      if (evt.type === 'FILL_CELL') {
+        hasFillEvents = true;
+      } else if (evt.type === 'CLEAN_CELL') {
         highlightRowIndices.add(evt.rowIndex);
         scheduledCleanKeys.add(`${evt.rowIndex}:${evt.columnKey}`);
       } else if (evt.type === 'FLAG_ANOMALY') {
         highlightRowIndices.add(evt.rowIndex);
+      }
+    }
+
+    const useProgressiveFill =
+      startImmediately &&
+      runMode === 'showcase' &&
+      !swarm.isReducedMotion() &&
+      hasFillEvents;
+
+    if (!useProgressiveFill) {
+      for (let i = 0; i < table.rows.length; i++) {
+        filledRows.add(i);
       }
     }
 
@@ -484,7 +666,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
       flaggedAnomalies,
       highlightRowIndices,
       scheduledCleanKeys,
+      filledRows,
     );
+    visibleSheetRowIndices = renderSummary.visibleRowIndices;
     renderAnomalyPopover(dom, null, [], openAnomaly);
 
     if (renderSummary.isTruncated) {
@@ -519,6 +703,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     if (startImmediately) {
       if (runMode === 'instant' || swarm.isReducedMotion()) {
         swarm.instantFinish();
+        ensureAllRowsFilled();
         switchAct(1);
         setInstantReadyFormula();
       } else {
@@ -780,6 +965,7 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
     dom.modeShowcaseBtn.classList.remove('is-active');
     const keepAct = currentAct;
     swarm.instantFinish();
+    ensureAllRowsFilled();
     switchAct(keepAct);
     setInstantReadyFormula();
   });
@@ -787,6 +973,9 @@ export function mountSheetSwarmApp(root: HTMLElement): SheetSwarmAppHandle {
   for (const [act, tabBtn] of dom.sheetTabs.entries()) {
     tabBtn.addEventListener('click', () => {
       swarm.jumpToAct(act);
+      if (act > 1) {
+        ensureAllRowsFilled();
+      }
       if (runMode === 'instant' || swarm.isReducedMotion()) {
         for (const spec of currentDashboard.charts) {
           if ((spec.act ?? 2) === act && !drawnCharts.has(spec.id)) {

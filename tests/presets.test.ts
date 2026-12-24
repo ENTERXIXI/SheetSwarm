@@ -152,19 +152,46 @@ describe('deterministic preset engine (Node environment)', () => {
       expect(act2Charts).toHaveLength(4);
       expect(act3Charts).toHaveLength(4);
 
-      // Verify all 4 SwarmEvent types and all 3 acts are present
+      // Verify all 5 SwarmEvent types and all 3 acts are present
       const eventTypes = new Set(bundle.dashboard.events.map((e) => e.type));
+      expect(eventTypes.has('FILL_CELL')).toBe(true);
       expect(eventTypes.has('CLEAN_CELL')).toBe(true);
       expect(eventTypes.has('CALC_METRIC')).toBe(true);
       expect(eventTypes.has('DRAW_CHART')).toBe(true);
       expect(eventTypes.has('FLAG_ANOMALY')).toBe(true);
+
+      const fillEvents = bundle.dashboard.events.filter((e) => e.type === 'FILL_CELL');
+      expect(fillEvents.length).toBeGreaterThanOrEqual(6);
+      expect(fillEvents[fillEvents.length - 1].revealAllRemaining).toBe(true);
+
+      const lastFillIdx = bundle.dashboard.events.reduce(
+        (max, e, idx) => (e.type === 'FILL_CELL' ? idx : max),
+        -1,
+      );
+      const firstCleanIdx = bundle.dashboard.events.findIndex(
+        (e) => e.type === 'CLEAN_CELL',
+      );
+      expect(lastFillIdx).toBeGreaterThanOrEqual(0);
+      expect(firstCleanIdx).toBeGreaterThan(lastFillIdx);
+
+      const calcEvents = bundle.dashboard.events.filter((e) => e.type === 'CALC_METRIC');
+      const colKeys = new Set(bundle.table.columns.map((c) => c.key));
+      for (const ce of calcEvents) {
+        expect(ce.columnKey).toBeDefined();
+        expect(colKeys.has(ce.columnKey!)).toBe(true);
+      }
 
       const anomalyEvents = bundle.dashboard.events.filter(
         (e) => e.type === 'FLAG_ANOMALY',
       );
       expect(anomalyEvents.length).toBeGreaterThanOrEqual(2);
 
-      const eventActs = new Set(bundle.dashboard.events.map((e) => e.act));
+      const acts = bundle.dashboard.events.map((e) => e.act ?? 1);
+      for (let i = 1; i < acts.length; i++) {
+        expect(acts[i]).toBeGreaterThanOrEqual(acts[i - 1]);
+      }
+
+      const eventActs = new Set(acts);
       expect(eventActs.has(1)).toBe(true);
       expect(eventActs.has(2)).toBe(true);
       expect(eventActs.has(3)).toBe(true);

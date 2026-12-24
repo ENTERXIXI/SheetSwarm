@@ -192,6 +192,7 @@ export type ChartDataset =
   | SankeyChartDataset;
 
 export type SwarmEventType =
+  | 'FILL_CELL'
   | 'CLEAN_CELL'
   | 'CALC_METRIC'
   | 'DRAW_CHART'
@@ -206,6 +207,14 @@ interface BaseSwarmEvent {
   label?: string;
   cursorCount?: number;
   durationMs?: number;
+}
+
+export interface FillCellEvent extends BaseSwarmEvent {
+  type: 'FILL_CELL';
+  rowIndex: number;
+  columnKey?: string;
+  rowIndices?: number[];
+  revealAllRemaining?: boolean;
 }
 
 export interface CleanCellEvent extends BaseSwarmEvent {
@@ -223,6 +232,7 @@ export interface CalcMetricEvent extends BaseSwarmEvent {
   label: string;
   value: number;
   formula?: string;
+  columnKey?: string;
 }
 
 export interface DrawChartEvent extends BaseSwarmEvent {
@@ -241,6 +251,7 @@ export interface FlagAnomalyEvent extends BaseSwarmEvent {
 }
 
 export type SwarmEvent =
+  | FillCellEvent
   | CleanCellEvent
   | CalcMetricEvent
   | DrawChartEvent

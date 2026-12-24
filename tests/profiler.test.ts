@@ -105,6 +105,28 @@ describe('L2 deterministic profiler & 2-column fallback engine (profiler.ts)', (
     expect(anomalies.length).toBeGreaterThanOrEqual(1);
     expect(anomalies.length).toBeLessThanOrEqual(3);
 
+    // FILL_CELL events must be present and strictly precede CLEAN_CELL in Act 1
+    const fillEvents = dashboard.events.filter((e) => e.type === 'FILL_CELL');
+    expect(fillEvents.length).toBeGreaterThanOrEqual(6);
+    expect(fillEvents.length).toBeLessThanOrEqual(10);
+    for (const fe of fillEvents) {
+      expect(fe.act).toBe(1);
+    }
+
+    const lastFillIdx = dashboard.events.reduce(
+      (max, e, idx) => (e.type === 'FILL_CELL' ? idx : max),
+      -1,
+    );
+    const firstCleanIdx = dashboard.events.findIndex((e) => e.type === 'CLEAN_CELL');
+    expect(firstCleanIdx).toBeGreaterThan(lastFillIdx);
+
+    // CALC_METRIC events should bind to valid numeric columnKeys
+    const calcEvents = dashboard.events.filter((e) => e.type === 'CALC_METRIC');
+    const colKeys = new Set(parsed.table.columns.map((c) => c.key));
+    expect(calcEvents.some((e) => Boolean(e.columnKey && colKeys.has(e.columnKey)))).toBe(
+      true,
+    );
+
     // CLEAN_CELL events must be capped at 8 even though table has many dirty cells
     const cleanEvents = dashboard.events.filter((e) => e.type === 'CLEAN_CELL');
     expect(cleanEvents.length).toBeGreaterThan(0);
@@ -374,6 +396,53 @@ describe('L2 deterministic profiler & 2-column fallback engine (profiler.ts)', (
     });
     expect(fallback.metrics[0].value).toBe(2356400);
     expect(fallback.charts.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('emits progressive FILL_CELL batch + revealAllRemaining strictly before CLEAN_CELL on >12-row tables', () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      col_1: `大区${(i % 3) + 1}`,
+      col_2: `渠道${(i % 2) + 1}`,
+      col_3: 1000 + i * 100,
+    }));
+    const table: DataTable = {
+      sourceName: 'progressive-fill.csv',
+      columns: [
+        { key: 'col_1', label: '大区', type: 'string', originalIndex: 0 },
+        { key: 'col_2', label: '渠道', type: 'string', originalIndex: 1 },
+        { key: 'col_3', label: '金额', type: 'currency', originalIndex: 2 },
+      ],
+      rows,
+      auditLogs: [
+        {
+          rowIndex: 2,
+          columnKey: 'col_3',
+          rawValue: '¥1,200',
+          cleanedValue: 1200,
+          rule: 'currency_strip',
+        },
+      ],
+    };
+
+    const dashboard = buildDashboardFromTable(table);
+    const fillEvents = dashboard.events.filter((e) => e.type === 'FILL_CELL');
+    expect(fillEvents.length).toBeGreaterThanOrEqual(7);
+    expect(fillEvents.length).toBeLessThanOrEqual(11);
+    expect(fillEvents[fillEvents.length - 1].revealAllRemaining).toBe(true);
+
+    const sampledRows = new Set<number>();
+    for (const fe of fillEvents.slice(0, -1)) {
+      for (const r of fe.rowIndices ?? [fe.rowIndex]) {
+        sampledRows.add(r);
+      }
+    }
+    expect(sampledRows.size).toBe(12);
+
+    const lastFillIdx = dashboard.events.reduce(
+      (max, e, idx) => (e.type === 'FILL_CELL' ? idx : max),
+      -1,
+    );
+    const firstCleanIdx = dashboard.events.findIndex((e) => e.type === 'CLEAN_CELL');
+    expect(firstCleanIdx).toBeGreaterThan(lastFillIdx);
   });
 });
 

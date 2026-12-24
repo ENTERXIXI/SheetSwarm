@@ -159,5 +159,19 @@
   - `03_可视化看板`：标题、规模、导出时间、经营洞察（AI 优先、未配置回退本地确定性洞察）及 2 列排版 2x 高清图表图片。
 - **单文件离线 HTML & 原生 Canvas 2D 长图 PNG**：`buildOfflineHtmlSnapshot()` 生成零外链、严格 `escapeHtml` 防 XSS 的离线单文件 HTML 报告（含 Base64 图表与前 200 行明细）；`exportDashboardToLongPng()` 使用原生 Canvas 2D 零依赖合成 2x Retina 长图 PNG `Blob`。
 
+---
 
+## 10. M4 增量细化契约（v1.4 追加）
 
+### 10.1 渐进填数协议扩展（`src/core/types.ts`、`src/core/presets.ts`、`src/core/profiler.ts`）
+- **`SwarmEventType` 与 `FillCellEvent`**：在 100% 兼容 M0~M3 契约的前提下新增 `'FILL_CELL'` 事件类型与 `FillCellEvent` 接口（含 `rowIndex`、`columnKey?`、`rowIndices?`、`revealAllRemaining?`）；并在 `CalcMetricEvent` 补充可选 `columnKey?: string` 关联指标数据列。
+- **Act 1 填数波次与施工节奏**：`buildSwarmEvents()` 在 `CLEAN_CELL` 之前统一生成归属 `act: 1` 的渐进填数事件——针对前 `Math.min(rows.length, 12)` 行生成 6~10 个 1~2 行粒度 `FILL_CELL` 事件（单步 `380ms`），超出部分末尾追加 1 条 `revealAllRemaining: true` 收尾；同时适度放缓后续四类事件默认时长（`CLEAN_CELL` `620ms`、`CALC_METRIC` `760ms`、`FLAG_ANOMALY` `760ms`、`DRAW_CHART` `920ms`）。
+
+### 10.2 任务绑定 8 工位协同引擎（`src/engines/swarm-canvas.ts`）
+- **彻底取消无效漫游**：删除 `assignAmbientPath()` 与 30 只随机漫游假光标，改为 8 只具名角色工位（`录入员 A/B/C`、`清洗校准`、`公式引擎`、`异动哨兵`、`图表画师 A/B`），每只光标带独立 `opacity`（`0..1`），未分配任务的光标停顿后平滑淡出至 `0` 并隐藏。
+- **阶段有序 + 适量并发调度**：`FILL_CELL` 桌面端最多 3 工位错峰并发（手机 `< 768px` 最多 2 工位）；`CLEAN_CELL` 桌面端最多 2 工位并发（手机 1 工位）；`CALC_METRIC` 与 `FLAG_ANOMALY` 严格单工位；`DRAW_CHART` 桌面端最多 2 工位并发、手机严格 1 工位串行防 `scrollIntoView` 抖动；阶段与幕次切换严格等待在途工位清零。
+- **4 类真实可视化施工动作**：`FILL_CELL` 逐格实线激活落数、`CLEAN_CELL` 绿色精准扫描校对、`CALC_METRIC` 借由 `resolveSecondaryRect()` 真实下拉半透明蓝色 Excel 列选区后飞向 KPI 卡片点亮、`DRAW_CHART` 左上→右下对角线拖拽虚线选框（带四角控制点与实时像素尺寸微标）松手成图；拖尾收紧至 `MAX_TRAIL_POINTS = 7` 且支持 `SwarmSpeed = 0.5 | 1 | 1.5 | 2`。
+
+### 10.3 渐进填数 UI 与 `0.5x` 慢放控制（`src/ui/`）
+- Ribbon 倍速控件扩展为 `0.5x / 1x / 1.5x / 2x`，品牌徽章更新为「多智能体协同表格看板」；
+- `renderSheetTable()` 与 `populateCellContent()` 支持 `filledRows` 渐进填数骨架（`.cell-unfilled` 与 `.cell-just-filled`），`.chart-card.is-pending` 采用清爽虚线网格占位槽；极速模式、`prefers-reduced-motion` 及跳至 Act 2/3 时确定性补齐全部可见行，绝不残留空白骨架格。

@@ -813,20 +813,137 @@ function sampleCleanAuditLogs(
   return selected.sort((a, b) => a.rowIndex - b.rowIndex);
 }
 
+function buildFillEvents(
+  table: DataTable,
+  preferredColKeys: string[],
+  startSeq: number,
+  startElapsed: number,
+): { events: SwarmEvent[]; nextSeq: number; nextElapsed: number } {
+  const events: SwarmEvent[] = [];
+  let seq = startSeq;
+  let elapsed = startElapsed;
+  const totalRows = table.rows.length;
+  if (totalRows === 0) {
+    return { events, nextSeq: seq, nextElapsed: elapsed };
+  }
+
+  const validKeys = preferredColKeys.filter((k) =>
+    table.columns.some((c) => c.key === k),
+  );
+  const colPool =
+    validKeys.length > 0 ? validKeys : table.columns.map((c) => c.key);
+
+  const sampleLimit = Math.min(totalRows, 12);
+  const targetEvents = sampleLimit <= 8 ? sampleLimit : 8;
+  const pairCount = Math.max(0, sampleLimit - targetEvents);
+  const singleCount = targetEvents - pairCount;
+  const fillColors = ['#2563eb', '#0ea5e9', '#6366f1'];
+
+  let rowCursor = 0;
+  for (let i = 0; i < targetEvents && rowCursor < sampleLimit; i++) {
+    const batchSize = i < singleCount ? 1 : 2;
+    const rowIndices: number[] = [];
+    for (let k = 0; k < batchSize && rowCursor < sampleLimit; k++) {
+      rowIndices.push(rowCursor++);
+    }
+    const firstRow = rowIndices[0];
+    const lastRow = rowIndices[rowIndices.length - 1];
+    const durationMs = 380;
+    const colKey = colPool[i % colPool.length];
+    const label =
+      rowIndices.length === 1
+        ? `录入第 ${firstRow + 1} 行数据`
+        : `录入第 ${firstRow + 1}~${lastRow + 1} 行数据`;
+
+    events.push({
+      id: `evt-${seq++}`,
+      type: 'FILL_CELL',
+      act: 1,
+      timestamp: elapsed,
+      durationMs,
+      cursorColor: fillColors[i % fillColors.length],
+      cursorCount: 3,
+      label,
+      rowIndex: firstRow,
+      columnKey: colKey,
+      rowIndices,
+    });
+    elapsed += durationMs;
+  }
+
+  if (totalRows > sampleLimit) {
+    const durationMs = 380;
+    events.push({
+      id: `evt-${seq++}`,
+      type: 'FILL_CELL',
+      act: 1,
+      timestamp: elapsed,
+      durationMs,
+      cursorColor: '#2563eb',
+      cursorCount: 3,
+      label: `批量补齐第 ${sampleLimit + 1}~${totalRows} 行明细`,
+      rowIndex: Math.min(sampleLimit, totalRows - 1),
+      columnKey: colPool[0],
+      revealAllRemaining: true,
+    });
+    elapsed += durationMs;
+  }
+
+  return { events, nextSeq: seq, nextElapsed: elapsed };
+}
+
+function resolveMetricColumnKey(
+  metricId: string,
+  primaryMetric: ColumnMeta | undefined,
+  secondaryMetric: ColumnMeta | undefined,
+  primaryDim: ColumnMeta | undefined,
+  firstCol: ColumnMeta | undefined,
+): string | undefined {
+  switch (metricId) {
+    case 'auto-metric-primary-sum':
+    case 'auto-metric-primary-mean':
+    case 'auto-metric-primary-max':
+      return primaryMetric?.key;
+    case 'auto-metric-secondary':
+      return secondaryMetric?.key ?? primaryMetric?.key;
+    case 'auto-metric-ratio':
+      return secondaryMetric?.key ?? primaryMetric?.key;
+    case 'auto-metric-unique':
+      return primaryDim?.key ?? firstCol?.key;
+    case 'auto-metric-rows':
+    case 'auto-metric-row-count':
+    case 'auto-metric-audit':
+      return firstCol?.key;
+    default:
+      return undefined;
+  }
+}
+
 function buildSwarmEvents(
   table: DataTable,
   metrics: MetricSummary[],
   anomalies: Array<Omit<FlagAnomalyEvent, 'id' | 'type'>>,
   charts: ChartSpec[],
+  primaryMetric: ColumnMeta | undefined,
+  secondaryMetric: ColumnMeta | undefined,
+  primaryDim: ColumnMeta | undefined,
 ): SwarmEvent[] {
   const colLabelMap = new Map(table.columns.map((c) => [c.key, c.label]));
   const sampledAudits = sampleCleanAuditLogs(table, 8);
-  const events: SwarmEvent[] = [];
-  let seq = 1;
-  let elapsed = 0;
+  const preferredFillCols = [
+    primaryMetric?.key,
+    secondaryMetric?.key,
+    primaryDim?.key,
+    table.columns[0]?.key,
+  ].filter((k): k is string => Boolean(k));
+
+  const fillPhase = buildFillEvents(table, preferredFillCols, 1, 0);
+  const events: SwarmEvent[] = [...fillPhase.events];
+  let seq = fillPhase.nextSeq;
+  let elapsed = fillPhase.nextElapsed;
 
   for (const log of sampledAudits) {
-    const durationMs = 400;
+    const durationMs = 620;
     const colLabel = colLabelMap.get(log.columnKey) ?? log.columnKey;
     events.push({
       id: `evt-${seq++}`,
@@ -835,7 +952,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#10b981',
-      cursorCount: 4,
+      cursorCount: 2,
       label: `清洗第 ${log.rowIndex + 1} 行「${colLabel}」`,
       rowIndex: log.rowIndex,
       columnKey: log.columnKey,
@@ -847,7 +964,7 @@ function buildSwarmEvents(
   }
 
   for (const metric of metrics) {
-    const durationMs = 440;
+    const durationMs = 760;
     events.push({
       id: `evt-${seq++}`,
       type: 'CALC_METRIC',
@@ -855,8 +972,15 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#2563eb',
-      cursorCount: 5,
+      cursorCount: 1,
       metricId: metric.id,
+      columnKey: resolveMetricColumnKey(
+        metric.id,
+        primaryMetric,
+        secondaryMetric,
+        primaryDim,
+        table.columns[0],
+      ),
       label: `${metric.label} = ${metric.formattedValue}`,
       value: metric.value,
       formula: metric.formula,
@@ -865,7 +989,7 @@ function buildSwarmEvents(
   }
 
   for (const anomaly of anomalies) {
-    const durationMs = 540;
+    const durationMs = 760;
     events.push({
       id: `evt-${seq++}`,
       type: 'FLAG_ANOMALY',
@@ -873,7 +997,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: '#f97316',
-      cursorCount: 4,
+      cursorCount: 1,
       label: `异动预警：第 ${anomaly.rowIndex + 1} 行`,
       ...anomaly,
     });
@@ -884,7 +1008,7 @@ function buildSwarmEvents(
   const act3Charts = charts.filter((c) => c.act === 3);
 
   act2Charts.forEach((chart, idx) => {
-    const durationMs = 640;
+    const durationMs = 920;
     events.push({
       id: `evt-${seq++}`,
       type: 'DRAW_CHART',
@@ -892,7 +1016,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: PALETTE[idx % PALETTE.length],
-      cursorCount: 8,
+      cursorCount: 2,
       label: `绘制 ${chart.title}`,
       chartId: chart.id,
       chartKind: chart.kind,
@@ -902,7 +1026,7 @@ function buildSwarmEvents(
   });
 
   act3Charts.forEach((chart, idx) => {
-    const durationMs = 660;
+    const durationMs = 920;
     events.push({
       id: `evt-${seq++}`,
       type: 'DRAW_CHART',
@@ -910,7 +1034,7 @@ function buildSwarmEvents(
       timestamp: elapsed,
       durationMs,
       cursorColor: PALETTE[(idx + 4) % PALETTE.length],
-      cursorCount: 10,
+      cursorCount: 2,
       label: `构建 ${chart.title}`,
       chartId: chart.id,
       chartKind: chart.kind,
@@ -1795,7 +1919,15 @@ export function buildDashboardFromTable(
   const anomalies = detectAnomalies(table, primaryMetric, percentMetric, labelCols);
 
   // 6. Build 3-Act SwarmEvent[] choreography
-  const events = buildSwarmEvents(table, metrics, anomalies, charts);
+  const events = buildSwarmEvents(
+    table,
+    metrics,
+    anomalies,
+    charts,
+    primaryMetric,
+    secondaryMetric,
+    primaryDim,
+  );
 
   const cleanBaseName = table.sourceName.replace(/\.(csv|tsv|txt|xlsx)$/i, '');
   return {

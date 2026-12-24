@@ -4,7 +4,7 @@
 
 ## 当前总览
 - **项目代号**：SheetSwarm · AI 多光标智能表格看板
-- **当前里程碑**：M3（V1 收官里程碑已完成交付与全量校验，待云端架构师终审）
+- **当前里程碑**：M4（真实感循序渐进多光标演出重构已完成实现与校验，待云端架构师审查）
 - **最新更新日期**：2026-12-24
 
 ---
@@ -16,7 +16,8 @@
 | **M0** | 仓库协作底座 + `docs/SPEC.md` + 极简工程脚手架 + GitHub Pages CI + 冒烟单测 | ✅ 已审查通过 | 审查提出的 3 项小修已在 M1 同步落地 |
 | **M1** | 三层叠放视觉框架 + 60fps `swarm-canvas.ts` 事件驱动光标引擎 + 预设数据首屏炫技演出 | ✅ 已审查通过 | 收口 Commit `077a819` 已通过云端架构师审查 |
 | **M2** | L1 通用解析（CSV/XLSX/剪贴板/GB18030/清洗留痕）+ L2 确定性统计与 2 列降级 + Web Worker + 导入交互与核心单测 | ✅ 已审查通过 | Commit `bea44a1` 已通过审查；3 项精度与 UX 收口已在 M3 同步落地 |
-| **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | 🟡 待审查（已完成实现与校验） | 零新增运行时依赖，`exceljs` 保持纯懒加载独立 chunk，双产物构建全部通过 |
+| **M3** | M2 精度收口 + 口径微调抽屉 + 可选脱敏 AI 洞察 + 三页式带真公式 `.xlsx` / 高清 PNG / 离线 HTML 交付 | ✅ 已审查通过 | 收口 Commit `90fd9e1` 已通过终审，V1 正式验收 |
+| **M4** | 真实感循序渐进多光标演出重构（8 工位任务绑定 + 逐格填数 + 下拉选列算公式 + 拖拽画图框 + `0.5x` 慢放） | 🟡 待审查（已完成实现与校验） | 零假漫游光标、零新增依赖，双产物构建与全量校验通过 |
 
 ---
 
@@ -89,8 +90,13 @@
   - `src/ui/app.ts` & `src/core/ai-client.ts`：AI 流式回调与异常处理增加 `activeAiAbort !== controller` 竞态防卫；非 SSE 流式读取新增 `< 65536` 字符 `rawFallback` 缓冲，兼容无 `application/json` 响应头的多行 JSON 代理
   - `src/core/presets.ts`：为 `ecommerce` 与 `personal-ledger` 预设补齐 `resolvedMapping`，首屏打开「口径微调」抽屉直接回显生效列
   - `src/core/xlsx-io.ts` & `tests/xlsx-io.test.ts`：Sheet 1 表头同步执行 `sanitizeExcelTextCell` 防注入；`SUMIF`/`COUNTIF` 条件新增 `~`/`*`/`?` 通配符转义；超 30 类目底部行标为 `Top 30 合计` 并防卫空汇总表公式引用，补齐单测断言
+- [x] 云端架构师终审通过（M3 收口 Commit: `90fd9e1`，V1 正式验收）
 
+---
 
+## M4 交付清单与验收记录
 
-
-
+- [x] **核心协议与填数波次扩展**（`src/core/types.ts`、`src/core/presets.ts`、`src/core/profiler.ts`）：新增 `FILL_CELL` / `FillCellEvent` 与 `CalcMetricEvent.columnKey`；`buildSwarmEvents()` 在 `CLEAN_CELL` 前生成前 12 行 6~10 条渐进填数事件及超限 `revealAllRemaining` 收尾，并适度放缓各阶段默认时长（`380/620/760/760/920ms`）
+- [x] **真实感多光标引擎重构**（`src/engines/swarm-canvas.ts`）：彻底移除 `assignAmbientPath()` 与 30 只漫游假光标，升级为 8 只具名角色工位 + 独立 `opacity` 淡入淡出 + 阶段有序/端别适配并发调度器，实现逐格填数、绿色扫描清洗、蓝色 Excel 列下拉选区点亮 KPI、对角线拖拽画图表框（四角手柄 + 实时像素尺寸微标），拖尾收紧至 `MAX_TRAIL_POINTS = 7` 并扩展 `0.5x` 慢放
+- [x] **渐进填数 UI 与 `0.5x` 联动**（`src/ui/views.ts`、`src/ui/styles.css`、`src/ui/app.ts`）：Ribbon 新增 `0.5x` 倍速与「多智能体协同表格看板」徽章；支持 `.cell-unfilled` 骨架逐行写入与 `.cell-just-filled` 柔和淡入，`.chart-card.is-pending` 转为清爽虚线网格槽，接入 `resolveSecondaryRect` 并在极速模式/`prefers-reduced-motion`/跳幕时确定性补齐全部可见行
+- [x] **单测与文档校验**：补齐 `tests/presets.test.ts` 与 `tests/profiler.test.ts` 对 `FILL_CELL`、`revealAllRemaining`、`CALC_METRIC.columnKey` 与 `Act 1 → 2 → 3` 单调序断言，增量更新 `docs/SPEC.md` 与 `docs/PROGRESS.md`，并通过 `npm run check` 与 `npm run build:singlefile`
